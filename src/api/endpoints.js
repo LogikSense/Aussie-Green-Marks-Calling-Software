@@ -126,6 +126,12 @@ export const inbox = {
     api.post(`/inbox/conversations/${conversationId}/messages`, { content }),
 };
 
+export const voices = {
+  /** The catalogue, narrowed by the engine the campaign will dial through. */
+  list: (query, options) => api.get('/voices', { ...options, query }),
+  models: (options) => api.get('/voices/models', options),
+};
+
 export const telephony = {
   token: () => api.post('/telephony/token'),
   callerIds: (options) => api.get('/telephony/caller-ids', options),

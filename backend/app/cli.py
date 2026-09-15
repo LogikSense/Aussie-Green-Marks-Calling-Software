@@ -253,6 +253,13 @@ def cmd_check(args: argparse.Namespace) -> None:
         (settings.twilio_rest_configured, "twilio rest", "numbers, transfers, supervision"),
         (settings.signalwire_configured, "signalwire", "ai calls and numbers"),
         (settings.telnyx_configured, "telnyx", "numbers"),
+        (
+            settings.elevenlabs_configured,
+            "elevenlabs",
+            # Optional by design: an organisation with its own key does not
+            # need this one, and speech is billed by the voice engine either way.
+            "shared voice catalogue",
+        ),
     ]
     print("\nproviders")
     for configured, name, purpose in providers:

@@ -7,6 +7,7 @@ endpoint returned every API key in full to the browser on page load.
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from fastapi import APIRouter
 
@@ -15,11 +16,12 @@ from app.core.deps import AdminScope, Scope
 from app.core.errors import ValidationError
 from app.core.http import validate_url
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
+from app.models.enums import Provider
 from app.models.tenancy import TenantSettings
 from app.providers.registry import configured_number_providers, configured_voice_providers
 from app.schemas.common import Acknowledged
-from app.schemas.models import TenantSettingsOut, TenantSettingsUpdate
-from app.services import chatwoot as chatwoot_service
+from app.schemas.models import TenantSettingsOut, TenantSettingsUpdate, VoiceSettings
+from app.services import chatwoot as chatwoot_service, voices as voice_service
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +49,12 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         chatwoot_account_id=row.chatwoot_account_id,
         auto_rotation_enabled=row.auto_rotation_enabled,
         min_health_threshold=row.min_health_threshold,
+        voice_settings=row.voice_settings,
         vapi_api_key_masked=mask_secret(decrypt_secret(row.vapi_api_key)),
+        elevenlabs_api_key_masked=mask_secret(decrypt_secret(row.elevenlabs_api_key)),
+        voice_catalogue_available=bool(
+            voice_service.credentials(scope.db, scope.tenant_id).api_key
+        ),
         crm_api_key_masked=mask_secret(decrypt_secret(row.crm_api_key)),
         chatwoot_access_token_masked=mask_secret(decrypt_secret(row.chatwoot_access_token)),
         available_voice_providers=configured_voice_providers(scope.db, scope.tenant_id),
@@ -56,13 +63,38 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
     )
 
 
+async def _checked_default_voice(
+    scope: AdminScope, row: TenantSettings, choice: Optional[VoiceSettings]
+) -> Optional[dict]:
+    """Validate the organisation default against the engine it will run on.
+
+    The default has to be speakable by every engine the organisation actually
+    dials with, so it is checked against the most restrictive one rather than
+    against a single chosen engine — otherwise switching a campaign from Vapi
+    to SignalWire would silently inherit a voice SignalWire cannot speak.
+    """
+    if choice is None:
+        return None
+
+    engines = configured_voice_providers(scope.db, scope.tenant_id) or [
+        Provider(row.voice_ai_provider) if row.voice_ai_provider else Provider.SIGNALWIRE
+    ]
+    strictest = min(
+        engines, key=lambda engine: voice_service.supports_custom_voices(engine)
+    )
+    await voice_service.validate(
+        scope.db, scope.tenant_id, provider=strictest, choice=choice
+    )
+    return choice.model_dump(exclude_none=True)
+
+
 @router.get("", response_model=TenantSettingsOut)
 def get_settings(scope: Scope) -> TenantSettingsOut:
     return _to_out(scope, _row(scope))
 
 
 @router.put("", response_model=TenantSettingsOut)
-def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> TenantSettingsOut:
+async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> TenantSettingsOut:
     """Update settings.
 
     A credential field that is omitted is left alone; sending an empty string
@@ -98,7 +130,18 @@ def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> TenantSett
             chatwoot_service.validate_base_url(chatwoot_url) if chatwoot_url.strip() else ""
         )
 
-    for field in ("vapi_api_key", "crm_api_key", "chatwoot_access_token"):
+    # An organisation-wide voice is checked against the engine it will actually
+    # be spoken by, so the default cannot be one the configured engine refuses.
+    if "voice_settings" in payload:
+        payload.pop("voice_settings")
+        row.voice_settings = await _checked_default_voice(scope, row, data.voice_settings)
+
+    for field in (
+        "vapi_api_key",
+        "crm_api_key",
+        "chatwoot_access_token",
+        "elevenlabs_api_key",
+    ):
         if (secret := payload.pop(field, None)) is not None:
             setattr(row, field, encrypt_secret(secret))
 
@@ -114,7 +157,6 @@ def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> TenantSett
 @router.post("/test/vapi", response_model=Acknowledged)
 async def test_vapi(scope: AdminScope) -> Acknowledged:
     """Confirm the stored Vapi credentials work."""
-    from app.models.enums import Provider
     from app.providers.registry import get_voice_provider
 
     provider = get_voice_provider(scope.db, scope.tenant_id, Provider.VAPI)

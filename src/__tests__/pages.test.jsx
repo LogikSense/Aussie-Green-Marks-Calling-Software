@@ -30,6 +30,7 @@ vi.mock('../api/endpoints', () => ({
   stats: { overview: vi.fn(), callSeries: vi.fn(), outcomes: vi.fn(), agents: vi.fn() },
   supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn() },
   inbox: { conversations: vi.fn(), messages: vi.fn(), send: vi.fn() },
+  voices: { list: vi.fn(), models: vi.fn() },
   telephony: { token: vi.fn(), callerIds: vi.fn() },
   health: { readiness: vi.fn() },
 }));
@@ -57,6 +58,7 @@ import InboxPage from '../pages/InboxPage';
 import ContactsPage from '../pages/ContactsPage';
 import CampaignsPage from '../pages/CampaignsPage';
 import NumbersPage from '../pages/NumbersPage';
+import SettingsPage from '../pages/SettingsPage';
 
 function renderPage(ui, { route = '/' } = {}) {
   return render(<MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>);
@@ -351,5 +353,69 @@ describe('list screens render and report their state', () => {
     expect(screen.queryByText('100')).not.toBeInTheDocument();
     // The fabricated 85% default must not reappear anywhere.
     expect(screen.queryByText('85%')).not.toBeInTheDocument();
+  });
+});
+
+
+// ============================================================ voice settings
+describe('organisation voice settings', () => {
+  const baseSettings = {
+    voice_ai_provider: 'signalwire',
+    ai_agent_prompt: '',
+    vapi_assistant_id: '',
+    vapi_phone_number_id: '',
+    crm_endpoint: '',
+    webhook_url: '',
+    chatwoot_url: '',
+    chatwoot_account_id: '',
+    auto_rotation_enabled: true,
+    min_health_threshold: 40,
+    voice_settings: null,
+    vapi_api_key_masked: '',
+    crm_api_key_masked: '',
+    chatwoot_access_token_masked: '',
+    elevenlabs_api_key_masked: '',
+    available_voice_providers: ['signalwire'],
+    available_number_providers: [],
+    webhooks_reachable: false,
+    voice_catalogue_available: false,
+  };
+
+  it('says what to do when no ElevenLabs key is available anywhere', async () => {
+    endpoints.settings.get.mockResolvedValue(baseSettings);
+
+    renderPage(<SettingsPage />);
+
+    expect(
+      await screen.findByText(/No voice catalogue is available yet/i),
+    ).toBeInTheDocument();
+    // Nothing is requested from a catalogue that cannot answer.
+    expect(endpoints.voices.list).not.toHaveBeenCalled();
+  });
+
+  it('offers the picker once a key is available, for the configured engine', async () => {
+    endpoints.settings.get.mockResolvedValue({
+      ...baseSettings,
+      elevenlabs_api_key_masked: '••••zz99',
+      voice_catalogue_available: true,
+    });
+    endpoints.voices.list.mockResolvedValue({
+      voices: [],
+      has_more: false,
+      next_page_token: null,
+      total_count: 0,
+      supports_custom_voices: false,
+      credential_owner: 'tenant',
+    });
+    endpoints.voices.models.mockResolvedValue([]);
+
+    renderPage(<SettingsPage />);
+
+    await waitFor(() =>
+      expect(endpoints.voices.list).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'signalwire' }),
+        expect.anything(),
+      ),
+    );
   });
 });

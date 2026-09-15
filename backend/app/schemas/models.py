@@ -14,6 +14,7 @@ Two rules run through all of it:
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Optional
@@ -37,6 +38,12 @@ from app.models.enums import (
     TransactionType,
 )
 from app.schemas.common import Schema
+
+#: Voice and model identifiers, and the language tags that travel with them.
+#: Defined here because the API is the boundary where a bad value should be
+#: refused, before it reaches a provider adapter.
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 
 # =============================================================== auth
 class RegisterRequest(Schema):
@@ -171,6 +178,99 @@ class SuppressionCreateRequest(Schema):
     note: Optional[Annotated[str, Field(max_length=255)]] = None
 
 
+# =============================================================== voices
+class VoiceSettings(Schema):
+    """An ElevenLabs voice choice, with the tuning the engine should apply.
+
+    One definition serves the organisation default and every campaign, so the
+    two can never drift apart and the fallback between them is a plain
+    ``or``. Ranges are ElevenLabs' own: the four tuning values are fractions,
+    and a value outside them is rejected here rather than by the engine
+    mid-call.
+    """
+
+    voice_id: Annotated[str, Field(min_length=1, max_length=128)]
+    #: ElevenLabs TTS model. Omitted leaves the engine's default.
+    model: Optional[Annotated[str, Field(max_length=128)]] = None
+    #: BCP-47 tag the agent speaks. Required by SignalWire, inferred by Vapi.
+    language: Optional[Annotated[str, Field(max_length=32)]] = None
+    stability: Optional[Annotated[float, Field(ge=0.0, le=1.0)]] = None
+    similarity_boost: Optional[Annotated[float, Field(ge=0.0, le=1.0)]] = None
+    style: Optional[Annotated[float, Field(ge=0.0, le=1.0)]] = None
+    speaker_boost: Optional[bool] = None
+
+    @field_validator("voice_id", "model")
+    @classmethod
+    def _identifier_shape(cls, value: Optional[str]) -> Optional[str]:
+        # SignalWire composes these into one "elevenlabs.<voice>:<model>"
+        # string, so a value containing "." or ":" would silently select a
+        # different engine or model.
+        if value is None:
+            return None
+        candidate = value.strip()
+        if candidate and not _IDENTIFIER.match(candidate):
+            raise ValueError(
+                "A voice or model identifier may contain only letters, "
+                "numbers, - and _."
+            )
+        return candidate or None
+
+    @field_validator("language")
+    @classmethod
+    def _language_shape(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        candidate = value.strip()
+        if candidate and not _LANGUAGE_TAG.match(candidate):
+            raise ValueError(f"{candidate} is not a valid language tag.")
+        return candidate or None
+
+
+class VoiceOut(Schema):
+    """One selectable voice, as the picker shows it."""
+
+    voice_id: str
+    name: str
+    category: str
+    description: Optional[str] = None
+    #: Sample audio hosted by ElevenLabs, for the preview button.
+    preview_url: Optional[str] = None
+    labels: dict[str, str] = Field(default_factory=dict)
+    languages: list[str] = Field(default_factory=list)
+    #: False for a voice belonging to this organisation's own library. Those
+    #: play on Vapi but not on SignalWire, so the picker can say why.
+    stock: bool = True
+
+
+class VoicePageOut(Schema):
+    voices: list[VoiceOut]
+    #: Opaque cursor for the next page; null when this is the last one.
+    next_page_token: Optional[str] = None
+    has_more: bool = False
+    total_count: Optional[int] = None
+    #: True when the engine this catalogue was requested for can speak voices
+    #: from the organisation's own library, not only ElevenLabs' stock ones.
+    supports_custom_voices: bool = True
+    #: Whose key answered. "tenant" means failures are theirs to fix.
+    credential_owner: str = "platform"
+
+
+class VoiceLanguageOut(Schema):
+    code: str
+    name: str
+
+
+class VoiceModelOut(Schema):
+    model_id: str
+    name: str
+    description: Optional[str] = None
+    #: Which tuning controls the picker should offer: ElevenLabs states these
+    #: per model, so the form follows the model rather than guessing.
+    can_use_style: bool = False
+    can_use_speaker_boost: bool = False
+    languages: list[VoiceLanguageOut] = Field(default_factory=list)
+
+
 # =============================================================== campaigns
 class CampaignCreateRequest(Schema):
     name: Annotated[str, Field(min_length=1, max_length=255)]
@@ -178,6 +278,8 @@ class CampaignCreateRequest(Schema):
     provider: Provider
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+    #: Omitted falls back to the organisation's default voice.
+    voice_settings: Optional[VoiceSettings] = None
 
     max_concurrent_calls: Annotated[int, Field(ge=1, le=200)] = 5
     calls_per_minute: Annotated[int, Field(ge=1, le=600)] = 20
@@ -219,6 +321,9 @@ class CampaignUpdateRequest(Schema):
     description: Optional[Annotated[str, Field(max_length=2000)]] = None
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+    #: Send null to clear the campaign's own voice and fall back to the
+    #: organisation default; omit to leave it as it is.
+    voice_settings: Optional[VoiceSettings] = None
     max_concurrent_calls: Optional[Annotated[int, Field(ge=1, le=200)]] = None
     calls_per_minute: Optional[Annotated[int, Field(ge=1, le=600)]] = None
     max_attempts: Optional[Annotated[int, Field(ge=1, le=10)]] = None
@@ -250,6 +355,8 @@ class CampaignOut(Schema):
     provider: Provider
     voice_agent_id: Optional[str]
     agent_prompt: Optional[str]
+    #: Null means this campaign speaks with the organisation's default voice.
+    voice_settings: Optional[VoiceSettings] = None
     max_concurrent_calls: int
     calls_per_minute: int
     max_attempts: int
@@ -426,10 +533,17 @@ class TenantSettingsOut(Schema):
     chatwoot_account_id: str
     auto_rotation_enabled: bool
     min_health_threshold: int
+    #: The organisation-wide default voice, used by any campaign that does not
+    #: choose its own.
+    voice_settings: Optional[VoiceSettings] = None
 
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
     chatwoot_access_token_masked: str = ""
+    elevenlabs_api_key_masked: str = ""
+    #: True when a voice catalogue can be listed at all — with this
+    #: organisation's own key or the platform's.
+    voice_catalogue_available: bool = False
 
     #: Which providers this deployment can actually offer, so the UI does not
     #: present a tab that can only ever return a configuration error.
@@ -451,11 +565,14 @@ class TenantSettingsUpdate(Schema):
     chatwoot_account_id: Optional[Annotated[str, Field(max_length=100)]] = None
     auto_rotation_enabled: Optional[bool] = None
     min_health_threshold: Optional[Annotated[int, Field(ge=0, le=100)]] = None
+    #: Send null to clear the organisation default voice.
+    voice_settings: Optional[VoiceSettings] = None
 
     # Write-only. Omit to leave unchanged; send "" to clear.
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
+    elevenlabs_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
 
 
 # =============================================================== api keys

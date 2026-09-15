@@ -15,6 +15,10 @@ _TMP_DB = Path(tempfile.gettempdir()) / "outcalling_test.sqlite3"
 
 os.environ.update(
     {
+        # Read no dotenv file at all. Without this the suite inherits whichever
+        # provider credentials the developer happens to have in backend/.env,
+        # so tests can pass here and fail on a clean checkout — which they did.
+        "ENV_FILE": "",
         "ENVIRONMENT": "local",
         "DATABASE_URL": f"sqlite:///{_TMP_DB}",
         "JWT_SECRET": "t" * 64,
@@ -23,6 +27,12 @@ os.environ.update(
         "OUTBOUND_HTTP_ALLOWED_HOSTS": "crm.example.com",
         "RATE_LIMIT_ENABLED": "false",
         "CALL_CREDIT_COST": "0.50",
+        # Platform carrier credentials. Fake, and never dialled — every test
+        # that reaches a provider stubs the adapter — but present, because
+        # several routes refuse an engine the deployment has not configured.
+        "SIGNALWIRE_SPACE_URL": "example.signalwire.com",
+        "SIGNALWIRE_PROJECT_ID": "00000000-0000-0000-0000-000000000000",
+        "SIGNALWIRE_API_TOKEN": "PT_test_token",
     }
 )
 

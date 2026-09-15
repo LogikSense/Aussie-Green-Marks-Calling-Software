@@ -8,6 +8,7 @@ import {
 } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
+import VoicePicker from '../components/voice/VoicePicker';
 import {
   Badge,
   Button,
@@ -65,6 +66,7 @@ export default function SettingsPage() {
         chatwoot_account_id: query.data.chatwoot_account_id || '',
         auto_rotation_enabled: query.data.auto_rotation_enabled,
         min_health_threshold: query.data.min_health_threshold,
+        voice_settings: query.data.voice_settings || null,
       });
     }
   }, [query.data, form]);
@@ -198,6 +200,46 @@ export default function SettingsPage() {
           </div>
 
           {canEdit && <TestConnectionButton label="Test Vapi" action={settingsApi.testVapi} />}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Voice"
+          description="How your agents sound, unless a campaign chooses otherwise."
+        />
+        <div className="space-y-4 p-6">
+          <SecretField
+            label="ElevenLabs API key"
+            masked={data.elevenlabs_api_key_masked}
+            disabled={!canEdit}
+            value={secrets.elevenlabs_api_key}
+            onChange={(value) => setSecrets({ ...secrets, elevenlabs_api_key: value })}
+          />
+          <p className="text-xs text-muted-foreground">
+            Optional. Stock voices are available without one. Add your own key to
+            use voices you cloned or designed &mdash; and connect the same key to
+            Vapi, which is what actually speaks them.
+          </p>
+
+          {data.voice_catalogue_available ? (
+            <Field
+              label="Default voice"
+              hint="Used by every campaign that does not pick its own."
+            >
+              <VoicePicker
+                provider={form.voice_ai_provider || data.available_voice_providers[0] || ''}
+                value={form.voice_settings}
+                disabled={!canEdit}
+                onChange={(voice) => setForm({ ...form, voice_settings: voice })}
+              />
+            </Field>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              No voice catalogue is available yet. Add an ElevenLabs key above, or
+              ask an administrator to configure a platform key, to choose a voice.
+            </p>
+          )}
         </div>
       </Card>
 

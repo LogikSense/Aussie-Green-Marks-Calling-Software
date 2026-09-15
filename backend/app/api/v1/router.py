@@ -22,6 +22,7 @@ from app.api.v1 import (
     stats,
     supervision,
     telephony,
+    voices,
     webhooks,
 )
 
@@ -40,6 +41,7 @@ api_router.include_router(stats.router)
 api_router.include_router(supervision.router)
 api_router.include_router(inbox.router)
 api_router.include_router(telephony.router)
+api_router.include_router(voices.router)
 api_router.include_router(webhooks.router)
 
 

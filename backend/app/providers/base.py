@@ -33,6 +33,35 @@ from app.models.enums import Attestation, CallStatus, Provider
 
 # ------------------------------------------------------------------ requests
 @dataclass(frozen=True)
+class VoiceSpec:
+    """How the agent should sound.
+
+    Both voice engines render speech through ElevenLabs but address it
+    differently — Vapi takes a structured voice object, SignalWire takes an
+    ``elevenlabs.<voice>:<model>`` string — so the choice is carried here in
+    neutral terms and each adapter renders it in its own dialect. Nothing in
+    this shape is engine-specific.
+
+    ``stock`` records whether ElevenLabs publishes the voice itself or it
+    belongs to the organisation's own library. It decides which engines can
+    actually speak it: see :attr:`VoiceProvider.supports_custom_voices`.
+    """
+
+    voice_id: str
+    #: ElevenLabs TTS model id. Omitted leaves the engine's own default.
+    model: Optional[str] = None
+    #: BCP-47 tag the agent speaks. SignalWire requires one; Vapi infers it.
+    language: Optional[str] = None
+    stability: Optional[float] = None
+    similarity_boost: Optional[float] = None
+    style: Optional[float] = None
+    speaker_boost: Optional[bool] = None
+    stock: bool = True
+    #: Human-readable, for error messages. Never sent to a provider.
+    name: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class AgentSpec:
     """What should answer when the call connects.
 
@@ -47,6 +76,9 @@ class AgentSpec:
     #: Values made available to the agent as variables, never spliced into the
     #: prompt text. Keeps contact data as data rather than instruction.
     context: Mapping[str, str] = field(default_factory=dict)
+    #: None leaves whatever voice the engine or assistant is already set to,
+    #: so adding this field changed no existing behaviour.
+    voice: Optional[VoiceSpec] = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +201,11 @@ class VoiceProvider(Protocol):
     #: True when the provider dials from an E.164 caller ID we own; False when
     #: it owns the number and is addressed by its own identifier.
     uses_owned_caller_id: bool
+    #: True when the engine resolves any ElevenLabs voice id in the connected
+    #: account, cloned and designed voices included; False when it resolves
+    #: only ElevenLabs' stock catalogue. Declared by the adapter because it is
+    #: a fact about the engine, so no call site has to know which is which.
+    supports_custom_voices: bool
 
     async def place_call(self, request: OutboundCallRequest) -> PlacedCall:
         """Start an outbound call. Raises ProviderError on refusal."""

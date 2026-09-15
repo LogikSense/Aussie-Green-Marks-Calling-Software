@@ -22,6 +22,7 @@ from app.providers.base import (
     OutboundCallRequest,
     PlacedCall,
     ProviderCredentials,
+    VoiceSpec,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,9 @@ _CALL_MESSAGE_TYPES = {"end-of-call-report", "status-update", "hang", "speech-up
 class VapiProvider:
     name = Provider.VAPI
     uses_owned_caller_id = False
+    #: Vapi resolves voices through the ElevenLabs key connected to the Vapi
+    #: account, so a voice the organisation cloned works here.
+    supports_custom_voices = True
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         if not credentials.api_key:
@@ -149,6 +153,8 @@ class VapiProvider:
             body.setdefault("assistantOverrides", {})["maxDurationSeconds"] = (
                 request.max_duration_seconds
             )
+        if (voice := _voice_override(request.agent.voice)) is not None:
+            body.setdefault("assistantOverrides", {})["voice"] = voice
 
         payload = await self._request("POST", "/call", json=body)
         call_id = (payload or {}).get("id")
@@ -336,6 +342,30 @@ def _transcript_from_messages(messages: Any) -> Optional[str]:
         speaker = "Assistant" if role in {"bot", "assistant"} else "Caller"
         lines.append(f"{speaker}: {text}")
     return "\n".join(lines) or None
+
+
+def _voice_override(voice: Optional[VoiceSpec]) -> Optional[dict[str, Any]]:
+    """Vapi's ElevenLabs voice object, or None to leave the assistant's own.
+
+    Optional fields are omitted rather than sent as null: Vapi validates the
+    override against its schema, and an explicit null is a value, not an
+    absence, so sending one would override the assistant's setting with
+    nothing.
+    """
+    if voice is None or not voice.voice_id:
+        return None
+
+    payload: dict[str, Any] = {"provider": "11labs", "voiceId": voice.voice_id}
+    for key, value in (
+        ("model", voice.model),
+        ("stability", voice.stability),
+        ("similarityBoost", voice.similarity_boost),
+        ("style", voice.style),
+        ("useSpeakerBoost", voice.speaker_boost),
+    ):
+        if value is not None:
+            payload[key] = value
+    return payload
 
 
 def _readable_error(response: httpx.Response) -> str:

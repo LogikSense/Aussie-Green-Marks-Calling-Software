@@ -31,8 +31,15 @@ from app.providers.vapi import VapiProvider
 
 logger = logging.getLogger(__name__)
 
-#: Providers that can run an AI agent on a call.
-VOICE_PROVIDERS = (Provider.VAPI, Provider.SIGNALWIRE)
+#: Providers that can run an AI agent on a call, and the adapter each one is
+#: served by. Capability questions that do not need credentials — "can this
+#: engine speak a cloned voice?" — are answered from the class, so asking does
+#: not fail for an engine whose key has not been entered yet.
+VOICE_ENGINES = {
+    Provider.VAPI: VapiProvider,
+    Provider.SIGNALWIRE: SignalWireProvider,
+}
+VOICE_PROVIDERS = tuple(VOICE_ENGINES)
 #: Providers that can supply phone numbers.
 NUMBER_PROVIDERS = (Provider.TWILIO, Provider.SIGNALWIRE, Provider.TELNYX)
 
@@ -78,6 +85,21 @@ def get_voice_provider(db: Session, tenant_id: int, provider: Provider) -> Voice
         "as the voice engine.",
         provider=provider.value,
     )
+
+
+def voice_engine_supports_custom_voices(provider: Provider) -> bool:
+    """Whether this engine resolves voices from an organisation's own
+    ElevenLabs library, or only ElevenLabs' stock catalogue.
+
+    Read from the adapter class rather than an instance: it is a fact about the
+    engine, not about anyone's credentials.
+    """
+    engine = VOICE_ENGINES.get(provider)
+    if engine is None:
+        raise ProviderNotConfiguredError(
+            f"{provider.value} cannot place AI calls.", provider=provider.value
+        )
+    return bool(engine.supports_custom_voices)
 
 
 def get_number_provider(provider: Provider) -> NumberProvider:

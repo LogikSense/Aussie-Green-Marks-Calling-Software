@@ -48,7 +48,7 @@ from app.models.enums import (
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers.base import AgentSpec
-from app.services import billing, calls as call_service
+from app.services import billing, calls as call_service, voices as voice_service
 
 logger = logging.getLogger(__name__)
 
@@ -374,7 +374,11 @@ def resolve_agent(db: Session, campaign: Campaign) -> AgentSpec:
     if not agent_id and settings_row is not None:
         agent_id = (settings_row.vapi_assistant_id or "").strip() or None
 
-    return AgentSpec(agent_id=agent_id, prompt=prompt or None)
+    return AgentSpec(
+        agent_id=agent_id,
+        prompt=prompt or None,
+        voice=voice_service.resolve(db, campaign),
+    )
 
 
 def provider_number_id(db: Session, campaign: Campaign) -> Optional[str]:

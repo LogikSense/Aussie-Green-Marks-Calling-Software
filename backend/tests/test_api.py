@@ -687,3 +687,166 @@ def test_error_responses_share_one_shape(client):
     body = client.get("/api/v1/contacts").json()
     assert set(body["error"]) >= {"code", "message"}
     assert body["error"]["code"] == "unauthenticated"
+
+
+# ============================================================ voices
+@pytest.fixture
+def catalogue(monkeypatch):
+    """The ElevenLabs catalogue, stubbed at the service boundary.
+
+    Stubbed rather than mocked at the HTTP layer because what these tests are
+    about is the wiring — that the engine narrows the list, that a selection is
+    checked before it is stored — not how the catalogue is fetched.
+    """
+    from app.providers.elevenlabs import Voice, VoiceModel, VoicePage
+    from app.services import voices as voice_service
+
+    stock = Voice(voice_id="EXAVITQu4vr4xnSDxMaL", name="Sarah", category="premade")
+    cloned = Voice(voice_id="ownclone00000000000a", name="Priya", category="cloned")
+
+    class Stub:
+        async def list_voices(self, *, search=None, category=None, page_size=30, page_token=None):
+            found = [
+                voice
+                for voice in (stock, cloned)
+                if category is None or voice.category == category
+            ]
+            return VoicePage(
+                voices=tuple(found), next_page_token=None, has_more=False, total_count=len(found)
+            )
+
+        async def get_voice(self, voice_id):
+            for voice in (stock, cloned):
+                if voice.voice_id == voice_id:
+                    return voice
+            from app.core.errors import ProviderError
+
+            raise ProviderError("unknown voice", provider="ElevenLabs")
+
+        async def list_models(self):
+            return [VoiceModel(model_id="eleven_flash_v2_5", name="Flash v2.5")]
+
+    monkeypatch.setattr(voice_service, "client", lambda db, tenant_id: Stub())
+    return SimpleNamespace(stock=stock, cloned=cloned)
+
+
+def test_the_voice_list_needs_authentication(client):
+    assert client.get("/api/v1/voices?provider=vapi").status_code == 401
+
+
+def test_signalwire_is_offered_only_stock_voices(client, alpha, catalogue):
+    body = client.get(
+        "/api/v1/voices", params={"provider": "signalwire"}, headers=_auth(alpha)
+    ).json()
+
+    assert [voice["voice_id"] for voice in body["voices"]] == [catalogue.stock.voice_id]
+    assert body["supports_custom_voices"] is False
+
+
+def test_vapi_is_offered_the_organisations_own_voices_too(client, alpha, catalogue):
+    body = client.get(
+        "/api/v1/voices", params={"provider": "vapi"}, headers=_auth(alpha)
+    ).json()
+
+    assert {voice["voice_id"] for voice in body["voices"]} == {
+        catalogue.stock.voice_id,
+        catalogue.cloned.voice_id,
+    }
+    assert body["supports_custom_voices"] is True
+    assert [voice["stock"] for voice in body["voices"]] == [True, False]
+
+
+def test_a_campaign_stores_the_voice_it_was_created_with(client, alpha, catalogue):
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Voiced",
+            "provider": "signalwire",
+            "voice_settings": {
+                "voice_id": catalogue.stock.voice_id,
+                "model": "eleven_flash_v2_5",
+                "stability": 0.4,
+            },
+        },
+    )
+    assert campaign.status_code == 201, campaign.text
+    stored = campaign.json()["voice_settings"]
+    assert stored["voice_id"] == catalogue.stock.voice_id
+    assert stored["stability"] == 0.4
+
+
+def test_a_campaign_cannot_be_saved_with_a_voice_its_engine_cannot_speak(
+    client, alpha, catalogue
+):
+    """The failure this prevents: a campaign that saves cleanly, starts, and
+    then fails on every lead with a provider error naming nothing actionable."""
+    response = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Wrong engine",
+            "provider": "signalwire",
+            "voice_settings": {"voice_id": catalogue.cloned.voice_id},
+        },
+    )
+    assert response.status_code == 422
+    assert "Vapi" in response.json()["error"]["message"]
+
+
+def test_a_campaign_voice_can_be_cleared_back_to_the_organisation_default(
+    client, alpha, catalogue
+):
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Clearable",
+            "provider": "signalwire",
+            "voice_settings": {"voice_id": catalogue.stock.voice_id},
+        },
+    ).json()
+
+    cleared = client.patch(
+        f"/api/v1/campaigns/{campaign['id']}",
+        headers=_auth(alpha),
+        json={"voice_settings": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["voice_settings"] is None
+
+
+def test_an_omitted_voice_leaves_the_campaigns_own_choice_alone(
+    client, alpha, catalogue
+):
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Untouched",
+            "provider": "signalwire",
+            "voice_settings": {"voice_id": catalogue.stock.voice_id},
+        },
+    ).json()
+
+    renamed = client.patch(
+        f"/api/v1/campaigns/{campaign['id']}",
+        headers=_auth(alpha),
+        json={"name": "Renamed"},
+    ).json()
+    assert renamed["voice_settings"]["voice_id"] == catalogue.stock.voice_id
+
+
+def test_the_elevenlabs_key_is_stored_masked_like_every_other_credential(
+    client, alpha, catalogue
+):
+    client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"elevenlabs_api_key": "sk_elevenlabs_secret_zz99"},
+    )
+
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert "sk_elevenlabs_secret_zz99" not in str(body)
+    assert body["elevenlabs_api_key_masked"].endswith("zz99")
+    assert body["voice_catalogue_available"] is True

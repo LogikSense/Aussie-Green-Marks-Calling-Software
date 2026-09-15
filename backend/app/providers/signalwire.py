@@ -69,6 +69,12 @@ def normalise_space_host(raw: str) -> str:
 class SignalWireProvider:
     name = Provider.SIGNALWIRE
     uses_owned_caller_id = True
+    #: SignalWire renders ElevenLabs speech from its own catalogue of stock
+    #: voices. A voice id from the organisation's own ElevenLabs account —
+    #: a clone, or a designed voice — does not resolve on the platform, so the
+    #: catalogue offered for a SignalWire campaign is narrowed to stock voices
+    #: rather than letting the operator pick one that would fail at dial time.
+    supports_custom_voices = False
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         host = normalise_space_host(credentials.space_url or "")
@@ -172,6 +178,7 @@ class SignalWireProvider:
                 answer_first=False,
                 post_prompt_url=request.report_callback_url,
                 context=context,
+                voice=request.agent.voice,
             ),
         }
 
