@@ -212,6 +212,10 @@ class CampaignCreateRequest(Schema):
 
 class CampaignUpdateRequest(Schema):
     name: Optional[Annotated[str, Field(min_length=1, max_length=255)]] = None
+    #: Who the campaign's calls are billed to. Admin-only, and required before
+    #: a campaign can run — campaigns migrated from the old schema have none,
+    #: because it had no such column.
+    created_by_user_id: Optional[int] = None
     description: Optional[Annotated[str, Field(max_length=2000)]] = None
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
@@ -241,6 +245,8 @@ class CampaignOut(Schema):
     name: str
     description: Optional[str]
     status: CampaignStatus
+    #: Null means the campaign cannot run until an owner is set.
+    created_by_user_id: Optional[int] = None
     provider: Provider
     voice_agent_id: Optional[str]
     agent_prompt: Optional[str]

@@ -255,6 +255,8 @@ export function CampaignDetailPage() {
 
       <ErrorState error={control.error} />
 
+      {!data.created_by_user_id && <ClaimOwnershipNotice campaign={data} onClaimed={campaign.refetch} />}
+
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={CAMPAIGN_STATUS_TONES[data.status]}>
           {labelFor(CAMPAIGN_STATUS_LABELS, data.status)}
@@ -406,6 +408,42 @@ export function CampaignDetailPage() {
         }}
       />
     </>
+  );
+}
+
+/**
+ * A campaign with no owner cannot run: calls are billed to the owner, and the
+ * dialer refuses rather than guessing who to charge. Campaigns carried over
+ * from the old schema have none, because it had no such column.
+ */
+function ClaimOwnershipNotice({ campaign, onClaimed }) {
+  const { user, hasRole } = useAuth();
+  const claim = useMutation(
+    () => campaignsApi.update(campaign.id, { created_by_user_id: user.id }),
+    { onSuccess: onClaimed },
+  );
+
+  return (
+    <Card className="flex flex-wrap items-center justify-between gap-4 border-amber-500/30 bg-amber-500/5 p-4">
+      <div className="min-w-0">
+        <p className="text-sm font-medium">This campaign has no owner</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Calls are billed to the campaign&rsquo;s owner, so it cannot start until one is
+          set.
+        </p>
+        <ErrorState error={claim.error} className="mt-2" />
+      </div>
+      {hasRole('admin') && (
+        <Button
+          variant="outline"
+          size="sm"
+          isPending={claim.isPending}
+          onClick={() => claim.mutate().catch(() => {})}
+        >
+          Bill it to me
+        </Button>
+      )}
+    </Card>
   );
 }
 

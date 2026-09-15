@@ -6,7 +6,41 @@ autogenerate always sees the full model registry.
 """
 from __future__ import annotations
 
+import sys
+from importlib.util import find_spec
 from logging.config import fileConfig
+from pathlib import Path
+
+#: Packages a migration can reach for. Checked up front because a data
+#: migration that imports one of these fails *during* the upgrade — the
+#: transaction rolls back, but the operator gets a deep traceback instead of
+#: being told they are running the wrong Python.
+REQUIRED_PACKAGES = ("sqlalchemy", "psycopg2", "pydantic", "cryptography", "phonenumbers")
+
+
+def _verify_environment() -> None:
+    missing = [name for name in REQUIRED_PACKAGES if find_spec(name) is None]
+    if not missing:
+        return
+
+    venv = Path(__file__).resolve().parents[1] / "venv"
+    hint = (
+        f"  source {venv}/bin/activate\n"
+        if venv.exists()
+        else "  python3.11 -m venv venv && source venv/bin/activate\n"
+    )
+    raise SystemExit(
+        "\nThis is not the project's Python environment.\n\n"
+        f"  Running:  {sys.executable}\n"
+        f"  Missing:  {', '.join(missing)}\n\n"
+        "Activate the project environment and try again:\n\n"
+        f"{hint}"
+        "  pip install -r requirements.txt\n"
+        "  alembic upgrade head\n"
+    )
+
+
+_verify_environment()
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool

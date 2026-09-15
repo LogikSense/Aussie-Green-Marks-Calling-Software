@@ -548,6 +548,65 @@ def test_unreachable_contacts_are_not_added_as_leads(client, alpha):
     assert result["skipped_unreachable"] == 1
 
 
+def test_a_campaign_without_an_owner_cannot_start_but_can_be_claimed(client, alpha, api_db):
+    """Campaigns carried over from the old schema have no owner, because it had
+    no such column. They must be fixable through the product rather than by
+    editing the database."""
+    from app.models import Campaign
+
+    client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Marcus", "phone": "+61406511984"},
+    )
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Orphan", "provider": "signalwire", "agent_prompt": "Hello."},
+    ).json()
+    client.post(
+        f"/api/v1/campaigns/{campaign['id']}/leads",
+        headers=_auth(alpha),
+        json={"all_contacts": True},
+    )
+
+    # Simulate the migrated state: an ownerless campaign.
+    row = api_db.get(Campaign, campaign["id"])
+    row.created_by_user_id = None
+    api_db.commit()
+
+    blocked = client.post(f"/api/v1/campaigns/{campaign['id']}/start", headers=_auth(alpha))
+    assert blocked.status_code == 409
+    assert "owner" in blocked.json()["error"]["message"]
+
+    claimed = client.patch(
+        f"/api/v1/campaigns/{campaign['id']}",
+        headers=_auth(alpha),
+        json={"created_by_user_id": alpha["user"]["id"]},
+    )
+    assert claimed.status_code == 200
+    assert claimed.json()["created_by_user_id"] == alpha["user"]["id"]
+
+    started = client.post(f"/api/v1/campaigns/{campaign['id']}/start", headers=_auth(alpha))
+    assert started.status_code == 200
+    assert started.json()["status"] == "running"
+
+
+def test_a_campaign_cannot_be_billed_to_another_organisation(client, alpha, beta):
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Mine", "provider": "signalwire"},
+    ).json()
+
+    response = client.patch(
+        f"/api/v1/campaigns/{campaign['id']}",
+        headers=_auth(alpha),
+        json={"created_by_user_id": beta["user"]["id"]},
+    )
+    assert response.status_code == 404, "a user outside the tenant is not found"
+
+
 def test_an_invalid_timezone_is_refused(client, alpha):
     response = client.post(
         "/api/v1/campaigns",

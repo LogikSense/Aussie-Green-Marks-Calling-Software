@@ -17,8 +17,8 @@ from app.core.deps import Scope, SupervisorScope
 from app.core.errors import ConflictError, ValidationError
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer
-from app.models.enums import CampaignStatus, LeadStatus, Provider, TERMINAL_LEAD_STATUSES
-from app.models.tenancy import AuditLog
+from app.models.enums import CampaignStatus, LeadStatus, Provider, Role, TERMINAL_LEAD_STATUSES
+from app.models.tenancy import AuditLog, User
 from app.providers.registry import configured_voice_providers
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import (
@@ -126,8 +126,16 @@ def update_campaign(
     campaign_id: int, data: CampaignUpdateRequest, scope: SupervisorScope
 ) -> CampaignOut:
     campaign = scope.get(Campaign, campaign_id, label="Campaign")
+    payload = data.model_dump(exclude_unset=True)
 
-    for field, value in data.model_dump(exclude_unset=True).items():
+    # Reassigning who a campaign bills is an administrator's decision, and the
+    # new owner must belong to this organisation.
+    if (owner_id := payload.pop("created_by_user_id", None)) is not None:
+        scope.require(Role.ADMIN)
+        scope.get(User, owner_id, label="User")
+        campaign.created_by_user_id = owner_id
+
+    for field, value in payload.items():
         if value is not None:
             setattr(campaign, field, value)
 
