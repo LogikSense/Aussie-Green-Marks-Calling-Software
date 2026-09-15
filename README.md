@@ -33,11 +33,19 @@ than booting into a state where every request returns 401:
 | `CREDENTIAL_ENCRYPTION_KEYS` | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `CORS_ALLOWED_ORIGINS` | The frontend origin, e.g. `http://localhost:8080` |
 
-Everything else is optional and degrades explicitly: without carrier
-credentials you cannot buy numbers, without `PUBLIC_BASE_URL` provider
-callbacks cannot reach you, without `SMTP_HOST` password reset records the
-request but sends no mail. Each of those is logged as a warning at startup and
-surfaced in the interface, rather than failing quietly.
+Everything else is optional and degrades explicitly rather than silently.
+`python -m app.cli check` reports exactly what the current configuration can
+and cannot do.
+
+Two worth understanding:
+
+- **`PUBLIC_BASE_URL`** lets providers call back the moment something happens.
+  Without it, outbound call results are reconciled by polling instead — they
+  arrive within about a minute rather than instantly, and nothing is lost.
+  Inbound calls do need it, because there is nothing to poll for a call that
+  has not been placed yet.
+- **`REDIS_URL`** makes rate limits hold across instances. On a single process
+  the in-memory fallback is equivalent; on more than one it is not a limit.
 
 ### Frontend
 
@@ -46,10 +54,25 @@ npm install
 npm run dev                   # http://localhost:8080, proxying /api to :8000
 ```
 
+### Operator commands
+
+```bash
+cd backend && source venv/bin/activate
+
+python -m app.cli check                       # what this deployment can and cannot do
+python -m app.cli list-users
+python -m app.cli set-password you@example.com   # prompted, never an argument
+python -m app.cli create-admin
+python -m app.cli set-role them@example.com supervisor
+```
+
+A password is always prompted for and never echoed: anything on a command line
+is kept in shell history and visible to other processes through `ps`.
+
 ### Tests
 
 ```bash
-cd backend && pytest          # 231 tests
+cd backend && pytest          # 244 tests
 npm test                      # 30 tests
 ```
 
@@ -129,6 +152,11 @@ own number when the import carries none.
 
 **Nothing dials itself.** Only a campaign an operator explicitly started is
 claimed from; creating one is never a destructive act.
+
+**A call always resolves.** Webhooks are the fast path, not the only path. Any
+call that goes quiet is polled and folded in through the same code a callback
+would have taken, so billing settles, the lead advances and the caller ID is
+scored whether or not the event was ever delivered.
 
 ---
 

@@ -114,10 +114,18 @@ export function useMutation(action, { onSuccess, onError } = {}) {
   // what the action returned — a search result, a rotation's explanation —
   // does not have to shadow it in its own useState.
   const [state, setState] = useState({ isPending: false, error: null, data: null });
+  // Set on *every* mount, not just declared true once. StrictMode mounts,
+  // unmounts and remounts each effect in development; a ref that is only
+  // cleared by the cleanup stays false after that remount, and every state
+  // update guarded by it is silently skipped — leaving a button spinning for
+  // ever and its error invisible.
   const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const mutate = useCallback(

@@ -30,7 +30,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.calling import CampaignLead
 from app.models.enums import LeadStatus
-from app.services import dialer
+from app.services import dialer, reconciliation
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +173,24 @@ class DialerWorker:
                 result.skipped,
                 result.failed,
             )
-        return result.dialled > 0
+
+        # Calls whose callback never arrived are chased here. Runs on the same
+        # loop as dialling because both are provider traffic and should share
+        # one process's pacing — and because a deployment that cannot receive
+        # webhooks still needs its calls to resolve.
+        reconciled = await self._reconcile()
+
+        return result.dialled > 0 or reconciled
+
+    async def _reconcile(self) -> bool:
+        try:
+            with SessionLocal() as db:
+                outcome = await reconciliation.run_once(db)
+            return outcome.examined > 0
+        except Exception:
+            # Reconciliation failing must not stop dialling.
+            logger.exception("reconcile_pass_failed worker_id=%s", self.worker_id)
+            return False
 
 
 async def run_standalone() -> None:  # pragma: no cover - process entrypoint

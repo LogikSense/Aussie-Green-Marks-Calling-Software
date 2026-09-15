@@ -114,7 +114,14 @@ function NotFound() {
 export default function App() {
   return (
     <ThemeProvider>
-      <BrowserRouter>
+      {/* Opting in to the v7 behaviours now: state updates wrapped in
+          startTransition, and relative paths inside the splat route resolving
+          the way v7 will. Adopting them here means the v7 upgrade is a version
+          bump rather than a behavioural change, and it clears the console
+          warnings that would otherwise train people to ignore warnings. */}
+      <BrowserRouter
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
