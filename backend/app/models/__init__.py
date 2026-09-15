@@ -1,0 +1,89 @@
+"""Model registry.
+
+Importing this package registers every table on ``Base.metadata``, which is what
+Alembic autogenerate and the test fixtures rely on. Import order follows the
+dependency graph so relationship resolution never needs a forward reference.
+"""
+from app.db.base import Base
+from app.models.auth import ApiKey, PasswordResetToken, RefreshToken
+from app.models.billing import Transaction, Wallet
+from app.models.calling import Call, Campaign, CampaignLead
+from app.models.crm import Customer, Suppression
+from app.models.enums import (
+    Attestation,
+    CallDirection,
+    CallOutcome,
+    CallStatus,
+    CampaignStatus,
+    HealthStatus,
+    LeadStatus,
+    NumberStatus,
+    Provider,
+    ReputationEventType,
+    Role,
+    SupervisorMode,
+    SupervisorSessionStatus,
+    SuppressionReason,
+    TenantStatus,
+    TransactionStatus,
+    TransactionType,
+    TransferStatus,
+    TransferType,
+)
+from app.models.telephony import (
+    CallTransferLog,
+    NumberReputationEvent,
+    PhoneNumber,
+    Queue,
+    SupervisorSession,
+)
+from app.models.tenancy import AuditLog, Tenant, TenantSettings, User
+
+__all__ = [
+    "Base",
+    # tenancy
+    "Tenant",
+    "TenantSettings",
+    "User",
+    "AuditLog",
+    # auth
+    "RefreshToken",
+    "PasswordResetToken",
+    "ApiKey",
+    # crm
+    "Customer",
+    "Suppression",
+    # calling
+    "Campaign",
+    "CampaignLead",
+    "Call",
+    # telephony
+    "PhoneNumber",
+    "NumberReputationEvent",
+    "Queue",
+    "CallTransferLog",
+    "SupervisorSession",
+    # billing
+    "Wallet",
+    "Transaction",
+    # enums
+    "Attestation",
+    "CallDirection",
+    "CallOutcome",
+    "CallStatus",
+    "CampaignStatus",
+    "HealthStatus",
+    "LeadStatus",
+    "NumberStatus",
+    "Provider",
+    "ReputationEventType",
+    "Role",
+    "SupervisorMode",
+    "SupervisorSessionStatus",
+    "SuppressionReason",
+    "TenantStatus",
+    "TransactionStatus",
+    "TransactionType",
+    "TransferStatus",
+    "TransferType",
+]

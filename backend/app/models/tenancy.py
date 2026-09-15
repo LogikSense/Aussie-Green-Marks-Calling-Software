@@ -1,0 +1,149 @@
+"""Tenant, user, tenant-level integration settings, and the audit trail."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin
+from app.db.enum_type import enum_column
+from app.db.types import JSONType
+from app.models.enums import Role, TenantStatus
+
+
+def role_column(default: Role = Role.AGENT) -> Mapped[Role]:
+    return mapped_column(
+        enum_column(Role, length=32),
+        default=default,
+        server_default=default.value,
+        nullable=False,
+    )
+
+
+class Tenant(TimestampMixin, Base):
+    __tablename__ = "tenants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    status: Mapped[TenantStatus] = mapped_column(
+        enum_column(TenantStatus, length=32),
+        default=TenantStatus.ACTIVE,
+        server_default=TenantStatus.ACTIVE.value,
+        nullable=False,
+    )
+    white_label_config: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+
+    users: Mapped[list["User"]] = relationship(back_populates="tenant")
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        Index("ix_users_tenant_id_role", "tenant_id", "role"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    full_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    role: Mapped[Role] = role_column()
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    tenant: Mapped[Tenant] = relationship(back_populates="users")
+
+    @property
+    def display_name(self) -> str:
+        return (self.full_name or "").strip() or self.email
+
+
+class TenantSettings(TimestampMixin, Base):
+    """Integration configuration for an organisation.
+
+    Credentials are stored encrypted (see ``app.core.security``); the service
+    layer is the only place that decrypts them, and the API never returns them
+    in clear text.
+    """
+
+    __tablename__ = "tenant_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+
+    # Voice AI
+    voice_ai_provider: Mapped[str] = mapped_column(String(32), default="", server_default="", nullable=False)
+    ai_agent_prompt: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    vapi_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    vapi_assistant_id: Mapped[str] = mapped_column(String(255), default="", server_default="", nullable=False)
+    vapi_phone_number_id: Mapped[str] = mapped_column(String(255), default="", server_default="", nullable=False)
+
+    # Contact source
+    crm_endpoint: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
+    crm_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+
+    # Outbound notifications
+    webhook_url: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
+    webhook_secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+
+    # Omnichannel
+    chatwoot_url: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
+    chatwoot_account_id: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
+    chatwoot_access_token: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    chatwoot_webhook_secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+
+    # Caller-ID reputation policy
+    auto_rotation_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    min_health_threshold: Mapped[int] = mapped_column(
+        Integer, default=40, server_default="40", nullable=False
+    )
+
+    tenant: Mapped[Tenant] = relationship()
+
+
+class AuditLog(Base):
+    """Append-only record of privileged actions.
+
+    Written only after the action it describes has actually succeeded, so the
+    trail cannot assert something that did not happen.
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_audit_logs_tenant_id_action", "tenant_id", "action"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    actor_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    entity_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    detail: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
