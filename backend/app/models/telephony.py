@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.db.enum_type import enum_column
-from app.db.types import JSONType
+from app.db.types import JSONType, UTCDateTime
 from app.models.enums import (
     Attestation,
     HealthStatus,
@@ -102,7 +102,7 @@ class PhoneNumber(TimestampMixin, Base):
         Integer, default=0, server_default="0", nullable=False
     )
     health_evaluated_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
 
     # --- STIR/SHAKEN, read from the carrier, never assumed -------------------
@@ -114,13 +114,13 @@ class PhoneNumber(TimestampMixin, Base):
     )
     attestation_source: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     attestation_checked_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
 
     last_rotated_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
-    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     replaced_by_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("phone_numbers.id", ondelete="SET NULL"), nullable=True
     )
@@ -166,7 +166,7 @@ class NumberReputationEvent(Base):
     )
     detail: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime, server_default=func.now(), nullable=False
     )
 
 
@@ -227,10 +227,10 @@ class CallTransferLog(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     failure_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime, server_default=func.now(), nullable=False
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
 
 
@@ -271,6 +271,6 @@ class SupervisorSession(Base):
     )
     failure_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime, server_default=func.now(), nullable=False
     )
-    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.db.enum_type import enum_column
-from app.db.types import Money
+from app.db.types import Money, UTCDateTime
 from app.models.enums import TransactionStatus, TransactionType
 from app.models.tenancy import Tenant, User
 
@@ -97,5 +97,5 @@ class Transaction(Base):
         ForeignKey("calls.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime, server_default=func.now(), nullable=False
     )

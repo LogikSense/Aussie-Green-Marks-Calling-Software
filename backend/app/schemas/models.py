@@ -1,0 +1,582 @@
+"""Request and response models for the v1 API.
+
+Kept in one module because these shapes are read together: a reviewer checking
+that credentials are masked, or that a contact response carries no SSN, should
+not have to open eight files to be sure.
+
+Two rules run through all of it:
+
+* **Nothing sensitive is echoed.** Provider credentials are write-only and come
+  back masked. The previous ``GET /settings`` returned every API key in full to
+  the browser.
+* **Derived values are derived.** Campaign progress and number health are read
+  from services at request time rather than from stored columns that drift.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time
+from decimal import Decimal
+from typing import Annotated, Any, Optional
+
+from pydantic import Field, field_validator
+
+from app.models.enums import (
+    Attestation,
+    CallDirection,
+    CallOutcome,
+    CallStatus,
+    CampaignStatus,
+    HealthStatus,
+    LeadStatus,
+    NumberStatus,
+    Provider,
+    Role,
+    SupervisorMode,
+    SuppressionReason,
+    TransactionStatus,
+    TransactionType,
+)
+from app.schemas.common import Schema
+
+# =============================================================== auth
+class RegisterRequest(Schema):
+    email: Annotated[str, Field(max_length=255)]
+    password: Annotated[str, Field(min_length=10, max_length=256)]
+    full_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    organisation_name: Optional[Annotated[str, Field(max_length=255)]] = None
+
+
+class LoginRequest(Schema):
+    email: Annotated[str, Field(max_length=255)]
+    password: Annotated[str, Field(max_length=256)]
+
+
+class RefreshRequest(Schema):
+    refresh_token: Annotated[str, Field(max_length=512)]
+
+
+class ChangePasswordRequest(Schema):
+    current_password: Annotated[str, Field(max_length=256)]
+    new_password: Annotated[str, Field(min_length=10, max_length=256)]
+
+
+class ForgotPasswordRequest(Schema):
+    email: Annotated[str, Field(max_length=255)]
+
+
+class ResetPasswordRequest(Schema):
+    token: Annotated[str, Field(max_length=512)]
+    new_password: Annotated[str, Field(min_length=10, max_length=256)]
+
+
+class InviteUserRequest(Schema):
+    email: Annotated[str, Field(max_length=255)]
+    password: Annotated[str, Field(min_length=10, max_length=256)]
+    full_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    role: Role = Role.AGENT
+
+
+class UserOut(Schema):
+    id: int
+    email: str
+    full_name: Optional[str]
+    role: Role
+    tenant_id: int
+    is_active: bool
+    last_login_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+
+class TenantOut(Schema):
+    id: int
+    name: str
+    slug: str
+
+
+class SessionOut(Schema):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: UserOut
+
+
+# =============================================================== contacts
+class ContactOut(Schema):
+    id: int
+    external_id: str
+    first_name: str
+    last_name: str
+    phone_e164: Optional[str]
+    phone_raw: str
+    phone_country: Optional[str]
+    phone_type: Optional[str]
+    email: Optional[str]
+    timezone: Optional[str]
+    status: str
+    source: str
+    last_contacted_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+
+    #: Why this contact cannot be dialled, when that is the case. Surfaced so an
+    #: operator can fix the row rather than wonder why it is never called.
+    unreachable_reason: Optional[str] = None
+
+
+class ContactDetailOut(ContactOut):
+    address: Optional[str] = None
+    #: Free-form imported fields. Excluded from list responses because a legacy
+    #: import may have carried identity-verification data into it.
+    attributes: Optional[dict[str, Any]] = None
+
+
+class ContactCreateRequest(Schema):
+    external_id: Optional[Annotated[str, Field(max_length=255)]] = None
+    first_name: Annotated[str, Field(min_length=1, max_length=255)]
+    last_name: Annotated[str, Field(max_length=255)] = ""
+    phone: Annotated[str, Field(max_length=64)]
+    country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    email: Optional[Annotated[str, Field(max_length=255)]] = None
+    timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+
+
+class ImportProblem(Schema):
+    row: int
+    external_id: Optional[str]
+    error: Optional[str]
+
+
+class ImportReportOut(Schema):
+    imported: int
+    updated: int
+    skipped: int
+    unreachable: int
+    total: int
+    problems: list[ImportProblem]
+    problems_truncated: int
+
+
+class SuppressionOut(Schema):
+    id: int
+    phone_e164: str
+    reason: SuppressionReason
+    note: Optional[str]
+    created_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+
+
+class SuppressionCreateRequest(Schema):
+    phone: Annotated[str, Field(max_length=64)]
+    reason: SuppressionReason = SuppressionReason.MANUAL
+    note: Optional[Annotated[str, Field(max_length=255)]] = None
+
+
+# =============================================================== campaigns
+class CampaignCreateRequest(Schema):
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    description: Optional[Annotated[str, Field(max_length=2000)]] = None
+    provider: Provider
+    voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
+    agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+
+    max_concurrent_calls: Annotated[int, Field(ge=1, le=200)] = 5
+    calls_per_minute: Annotated[int, Field(ge=1, le=600)] = 20
+    max_attempts: Annotated[int, Field(ge=1, le=10)] = 3
+    retry_backoff_minutes: Annotated[int, Field(ge=5, le=1440)] = 60
+
+    calling_window_start: time = time(9, 0)
+    calling_window_end: time = time(20, 0)
+    calling_days: list[Annotated[int, Field(ge=1, le=7)]] = Field(
+        default_factory=lambda: [1, 2, 3, 4, 5]
+    )
+    default_timezone: Annotated[str, Field(max_length=64)] = "UTC"
+
+    @field_validator("default_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"{value} is not a recognised timezone.")
+        return value
+
+    @field_validator("calling_days")
+    @classmethod
+    def _at_least_one_day(cls, value: list[int]) -> list[int]:
+        if not value:
+            raise ValueError("Choose at least one day on which calls may be made.")
+        return sorted(set(value))
+
+
+class CampaignUpdateRequest(Schema):
+    name: Optional[Annotated[str, Field(min_length=1, max_length=255)]] = None
+    description: Optional[Annotated[str, Field(max_length=2000)]] = None
+    voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
+    agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+    max_concurrent_calls: Optional[Annotated[int, Field(ge=1, le=200)]] = None
+    calls_per_minute: Optional[Annotated[int, Field(ge=1, le=600)]] = None
+    max_attempts: Optional[Annotated[int, Field(ge=1, le=10)]] = None
+    retry_backoff_minutes: Optional[Annotated[int, Field(ge=5, le=1440)]] = None
+    calling_window_start: Optional[time] = None
+    calling_window_end: Optional[time] = None
+    calling_days: Optional[list[Annotated[int, Field(ge=1, le=7)]]] = None
+    default_timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+
+
+class CampaignProgressOut(Schema):
+    total_leads: int
+    leads_by_status: dict[str, int]
+    leads_remaining: int
+    calls_made: int
+    connected_calls: int
+    connect_rate: Optional[float]
+    talk_seconds: int
+    progress: float
+
+
+class CampaignOut(Schema):
+    id: int
+    name: str
+    description: Optional[str]
+    status: CampaignStatus
+    provider: Provider
+    voice_agent_id: Optional[str]
+    agent_prompt: Optional[str]
+    max_concurrent_calls: int
+    calls_per_minute: int
+    max_attempts: int
+    retry_backoff_minutes: int
+    calling_window_start: time
+    calling_window_end: time
+    calling_days: Optional[list[int]]
+    default_timezone: str
+    created_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    progress: Optional[CampaignProgressOut] = None
+
+
+class AddLeadsRequest(Schema):
+    contact_ids: Optional[list[int]] = None
+    #: When true, every dialable contact not already in the campaign is added.
+    all_contacts: bool = False
+
+
+class AddLeadsResult(Schema):
+    added: int
+    already_present: int
+    skipped_unreachable: int
+
+
+class LeadOut(Schema):
+    id: int
+    contact_id: int = Field(alias="customer_id")
+    status: LeadStatus
+    attempt_count: int
+    next_attempt_at: Optional[datetime]
+    last_attempt_at: Optional[datetime]
+    last_outcome: Optional[CallOutcome]
+    status_reason: Optional[str]
+
+
+# =============================================================== calls
+class CallOut(Schema):
+    id: int
+    provider: Provider
+    provider_call_id: Optional[str]
+    direction: CallDirection
+    campaign_id: Optional[int]
+    contact_id: Optional[int] = Field(alias="customer_id")
+    from_number: Optional[str]
+    to_number: str
+    status: CallStatus
+    outcome: Optional[CallOutcome]
+    #: Plain-language outcome. The raw provider reason code is never surfaced.
+    outcome_label: Optional[str] = None
+    started_at: Optional[datetime]
+    answered_at: Optional[datetime]
+    ended_at: Optional[datetime]
+    duration_seconds: Optional[int]
+    cost_credits: Optional[Decimal]
+    sentiment_score: Optional[float] = None
+    sentiment_label: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class CallDetailOut(CallOut):
+    recording_url: Optional[str] = None
+    transcript: Optional[str] = None
+    summary: Optional[str] = None
+
+
+class ManualCallRequest(Schema):
+    phone: Annotated[str, Field(max_length=64)]
+    country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    first_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    last_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    contact_id: Optional[int] = None
+    provider: Optional[Provider] = None
+    agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+    voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
+
+
+# =============================================================== numbers
+class NumberHealthOut(Schema):
+    score: Optional[int]
+    status: HealthStatus
+    answer_rate: Optional[float]
+    scored_attempts: int
+    spam_complaints: int
+    carrier_blocks: int
+    attestation: Attestation
+    attestation_checked_at: Optional[datetime]
+    #: Sentences explaining the score, or why there is not one yet.
+    reasons: list[str] = Field(default_factory=list)
+
+
+class NumberOut(Schema):
+    id: int
+    phone_number: str
+    provider: Provider
+    friendly_name: Optional[str]
+    locality: Optional[str]
+    region: Optional[str]
+    country: Optional[str]
+    status: NumberStatus
+    is_spare: bool
+    assigned_to_user_id: Optional[int]
+    assignment_type: Optional[str]
+    last_rotated_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+    health: Optional[NumberHealthOut] = None
+
+
+class AvailableNumberOut(Schema):
+    phone_number: str
+    friendly_name: str
+    locality: Optional[str]
+    region: Optional[str]
+    country: Optional[str]
+    monthly_cost: Optional[float]
+
+
+class PurchaseNumberRequest(Schema):
+    provider: Provider
+    phone_number: Annotated[str, Field(max_length=32)]
+    assign_to_user_id: Optional[int] = None
+
+
+class AssignNumberRequest(Schema):
+    user_id: Optional[int] = None
+    assignment_type: Optional[Annotated[str, Field(max_length=32)]] = "primary"
+
+
+class RotationResultOut(Schema):
+    rotated: bool
+    reason: str
+    retired_number: Optional[str] = None
+    replacement_number: Optional[str] = None
+    score: Optional[int] = None
+
+
+class ComplaintRequest(Schema):
+    note: Optional[Annotated[str, Field(max_length=255)]] = None
+
+
+# =============================================================== billing
+class WalletOut(Schema):
+    balance: Decimal
+    currency: str
+    #: What one minute of connected calling costs, so the UI stops hardcoding
+    #: "$0.50 / call" while the server reads a configured rate.
+    price_per_minute: Decimal
+    estimated_minutes_remaining: Optional[int] = None
+
+
+class TransactionOut(Schema):
+    id: int
+    amount: Decimal
+    balance_after: Optional[Decimal]
+    type: TransactionType
+    status: TransactionStatus
+    description: Optional[str]
+    reference: str
+    call_id: Optional[int]
+    created_at: Optional[datetime] = None
+
+
+# =============================================================== settings
+class TenantSettingsOut(Schema):
+    """Credentials come back masked and are never returned in full."""
+
+    voice_ai_provider: str
+    ai_agent_prompt: str
+    vapi_assistant_id: str
+    vapi_phone_number_id: str
+    crm_endpoint: str
+    webhook_url: str
+    chatwoot_url: str
+    chatwoot_account_id: str
+    auto_rotation_enabled: bool
+    min_health_threshold: int
+
+    vapi_api_key_masked: str = ""
+    crm_api_key_masked: str = ""
+    chatwoot_access_token_masked: str = ""
+
+    #: Which providers this deployment can actually offer, so the UI does not
+    #: present a tab that can only ever return a configuration error.
+    available_voice_providers: list[Provider] = Field(default_factory=list)
+    available_number_providers: list[Provider] = Field(default_factory=list)
+    #: True when provider callbacks can reach this deployment. When false,
+    #: transcripts and call outcomes will not arrive on their own.
+    webhooks_reachable: bool = False
+
+
+class TenantSettingsUpdate(Schema):
+    voice_ai_provider: Optional[Provider] = None
+    ai_agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
+    vapi_assistant_id: Optional[Annotated[str, Field(max_length=255)]] = None
+    vapi_phone_number_id: Optional[Annotated[str, Field(max_length=255)]] = None
+    crm_endpoint: Optional[Annotated[str, Field(max_length=512)]] = None
+    webhook_url: Optional[Annotated[str, Field(max_length=512)]] = None
+    chatwoot_url: Optional[Annotated[str, Field(max_length=512)]] = None
+    chatwoot_account_id: Optional[Annotated[str, Field(max_length=100)]] = None
+    auto_rotation_enabled: Optional[bool] = None
+    min_health_threshold: Optional[Annotated[int, Field(ge=0, le=100)]] = None
+
+    # Write-only. Omit to leave unchanged; send "" to clear.
+    vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+    crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+    chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
+
+
+# =============================================================== api keys
+class ApiKeyOut(Schema):
+    id: int
+    name: str
+    key_prefix: str
+    created_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    is_active: bool
+
+
+class ApiKeyCreateRequest(Schema):
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    expires_in_days: Optional[Annotated[int, Field(ge=1, le=730)]] = None
+
+
+class ApiKeyCreatedOut(Schema):
+    """The only time the key itself is ever returned."""
+
+    key: str
+    api_key: ApiKeyOut
+    warning: str = (
+        "Copy this key now. It is stored only as a hash and cannot be shown again."
+    )
+
+
+# =============================================================== supervision
+class LiveCallOut(Schema):
+    call_id: int
+    provider_call_id: Optional[str]
+    agent_user_id: Optional[int]
+    contact_id: Optional[int]
+    to_number: str
+    from_number: Optional[str]
+    status: CallStatus
+    started_at: Optional[datetime]
+    duration_seconds: Optional[int]
+    campaign_id: Optional[int]
+    #: Present only when the voice provider supplied one. Never inferred.
+    sentiment_score: Optional[float] = None
+    sentiment_label: Optional[str] = None
+
+
+class SuperviseRequest(Schema):
+    call_id: int
+    mode: SupervisorMode
+
+
+class SupervisionOut(Schema):
+    session_id: int
+    mode: SupervisorMode
+    status: str
+    conference: str
+    supervisor_call_sid: Optional[str]
+
+
+class TransferRequest(Schema):
+    call_id: int
+    target_user_id: Optional[int] = None
+    target_phone: Optional[Annotated[str, Field(max_length=64)]] = None
+    notes: Optional[Annotated[str, Field(max_length=2000)]] = None
+
+
+class WarmTransferActionRequest(Schema):
+    transfer_id: int
+    bridge: bool
+
+
+class HoldRequest(Schema):
+    call_id: int
+    on_hold: bool
+
+
+# =============================================================== inbox
+class ConversationOut(Schema):
+    id: int
+    status: str
+    channel: str
+    contact_name: str
+    contact_phone: Optional[str]
+    contact_email: Optional[str]
+    last_message: Optional[str]
+    last_activity_at: Optional[datetime]
+    unread_count: int
+    contact_id: Optional[int] = Field(default=None, alias="customer_id")
+
+
+class ConversationMessageOut(Schema):
+    id: int
+    content: str
+    author: str
+    author_name: Optional[str]
+    created_at: Optional[datetime]
+    private: bool
+
+
+class SendMessageRequest(Schema):
+    content: Annotated[str, Field(min_length=1, max_length=8000)]
+    private: bool = False
+
+
+# =============================================================== stats
+class StatsOverviewOut(Schema):
+    period_days: int
+    calls: dict[str, Any]
+    contacts: dict[str, int]
+    campaigns: dict[str, int]
+    spend: dict[str, Decimal]
+
+
+class SeriesPointOut(Schema):
+    bucket: str
+    calls: int
+    connected: int
+    talk_seconds: int
+
+
+class OutcomeCountOut(Schema):
+    outcome: CallOutcome
+    calls: int
+    label: str
+
+
+# =============================================================== telephony
+class VoiceTokenOut(Schema):
+    token: str
+    identity: str
+    expires_in: int

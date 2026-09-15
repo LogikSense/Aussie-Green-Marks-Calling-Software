@@ -548,6 +548,10 @@ async def run_once(db: Session, *, worker_id: str, batch_size: int) -> DialResul
                     result.dialled += 1
                 else:
                     result.skipped += 1
+                # Commit per lead, not per pass: a failure partway through must
+                # not discard the decisions already made, and must never leave
+                # a lead claimed with no record of why it was skipped.
+                db.commit()
             except Exception:
                 db.rollback()
                 logger.exception("dial_failed lead_id=%s", lead.id)

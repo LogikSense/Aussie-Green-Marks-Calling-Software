@@ -36,6 +36,19 @@ logger = logging.getLogger(__name__)
 
 MAX_IDLE_INTERVAL_SECONDS = 30.0
 
+#: The worker running in this process, if any. Lets a route that creates work
+#: wake it immediately instead of leaving a freshly started campaign waiting out
+#: the idle backoff. Purely an optimisation: on other instances the poll
+#: interval still picks the work up, so correctness never depends on it.
+_local_worker: "DialerWorker | None" = None
+
+
+def request_pass() -> bool:
+    """Ask this process's worker to run a pass now. True if one was woken."""
+    if _local_worker is None:
+        return False
+    return _local_worker.wake()
+
 
 def worker_identity() -> str:
     """Stable per-process identity, so claims can be attributed and released."""
@@ -46,7 +59,9 @@ class DialerWorker:
     def __init__(self, *, worker_id: str | None = None):
         self.worker_id = worker_id or worker_identity()
         self._stopping = asyncio.Event()
+        self._wakeup = asyncio.Event()
         self._task: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     # ----------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -55,8 +70,22 @@ class DialerWorker:
             return
         if self._task is not None:
             return
+        global _local_worker
+        self._loop = asyncio.get_running_loop()
         self._task = asyncio.create_task(self.run(), name="dialer-worker")
+        _local_worker = self
         logger.info("dialer_started worker_id=%s", self.worker_id)
+
+    def wake(self) -> bool:
+        """Cut the current idle wait short.
+
+        Thread-safe: routes run on the event loop, but a background thread
+        could also call this, so the event is set through the loop.
+        """
+        if self._task is None or self._loop is None:
+            return False
+        self._loop.call_soon_threadsafe(self._wakeup.set)
+        return True
 
     async def stop(self, timeout: float = 15.0) -> None:
         if self._task is None:
@@ -68,8 +97,11 @@ class DialerWorker:
             logger.warning("dialer_stop_timeout worker_id=%s", self.worker_id)
             self._task.cancel()
         finally:
+            global _local_worker
             self._release_claims()
             self._task = None
+            if _local_worker is self:
+                _local_worker = None
             logger.info("dialer_stopped worker_id=%s", self.worker_id)
 
     def _release_claims(self) -> None:
@@ -112,10 +144,20 @@ class DialerWorker:
                 if worked
                 else min(interval * 1.5, MAX_IDLE_INTERVAL_SECONDS)
             )
-            try:
-                await asyncio.wait_for(self._stopping.wait(), timeout=interval)
-            except asyncio.TimeoutError:
-                continue
+            # Wake on a stop request, on new work being created in this
+            # process, or when the interval elapses — whichever comes first.
+            stop_wait = asyncio.ensure_future(self._stopping.wait())
+            wake_wait = asyncio.ensure_future(self._wakeup.wait())
+            done, pending = await asyncio.wait(
+                {stop_wait, wake_wait},
+                timeout=interval,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            if wake_wait in done:
+                self._wakeup.clear()
+                interval = settings.dialer_poll_interval_seconds
 
     async def _pass(self) -> bool:
         with SessionLocal() as db:

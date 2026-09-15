@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.db.enum_type import enum_column
-from app.db.types import JSONType, Money
+from app.db.types import JSONType, UTCDateTime, Money
 from app.models.crm import Customer
 from app.models.enums import (
     CallDirection,
@@ -108,9 +108,9 @@ class Campaign(TimestampMixin, Base):
         String(64), default="UTC", server_default="UTC", nullable=False
     )
 
-    starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    starts_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    ends_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     tenant: Mapped[Tenant] = relationship()
     created_by: Mapped[Optional[User]] = relationship(foreign_keys=[created_by_user_id])
@@ -153,10 +153,10 @@ class CampaignLead(TimestampMixin, Base):
         Integer, default=0, server_default="0", nullable=False
     )
     next_attempt_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
     last_attempt_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime, nullable=True
     )
     last_outcome: Mapped[Optional[CallOutcome]] = mapped_column(
         enum_column(CallOutcome, length=32), nullable=True
@@ -166,7 +166,7 @@ class CampaignLead(TimestampMixin, Base):
 
     #: Set while a worker holds the row, so a crashed worker's claim can be
     #: reclaimed after a lease timeout instead of stranding the lead.
-    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     claimed_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     customer: Mapped[Customer] = relationship()
@@ -241,10 +241,10 @@ class Call(TimestampMixin, Base):
     #: Raw provider reason code, kept for support and for extending the mapper.
     provider_ended_reason: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
-    queued_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    queued_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    answered_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     duration_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     recording_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -257,7 +257,7 @@ class Call(TimestampMixin, Base):
 
     #: Credits charged for this call, settled once duration is known.
     cost_credits: Mapped[Optional[Decimal]] = mapped_column(Money, nullable=True)
-    billed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    billed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     #: Last full provider snapshot, retained for support and re-derivation.
     provider_payload: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)

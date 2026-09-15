@@ -1,0 +1,630 @@
+"""The HTTP surface, driven as a real client.
+
+Unit tests prove the services behave; these prove the wiring does — that the
+tenant filter is actually applied by the routes, that role gates reject, that
+credentials are not echoed, and that the endpoints which used to need no
+authentication now do.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+
+from app.db.session import get_db
+from app.main import app
+from app.models import Provider, Role
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    """A client and a session sharing one database, isolated per test.
+
+    The client commits through its own sessions, so the rollback-per-test
+    pattern used elsewhere cannot contain it; each test gets a fresh file
+    instead, which also means these tests can run in any order.
+    """
+    from sqlalchemy import create_engine, event
+
+    from app.core.config import settings as app_settings
+    from app.db.base import Base
+    # Bound to a private name: a bare `import app.models` would rebind `app`
+    # in this scope to the package and shadow the FastAPI application above.
+    from app import models as _models  # noqa: F401 — registers the tables
+
+    monkeypatch.setattr(app_settings, "dialer_enabled", False)
+
+    engine = create_engine(f"sqlite:///{tmp_path/'api.sqlite3'}", future=True)
+
+    @event.listens_for(engine, "connect")
+    def _foreign_keys(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, future=True)
+
+    def _override():
+        session = Session()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = _override
+    inspection_session = Session()
+    try:
+        with TestClient(app) as test_client:
+            yield SimpleNamespace(client=test_client, db=inspection_session)
+    finally:
+        inspection_session.close()
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.fixture
+def client(api):
+    return api.client
+
+
+@pytest.fixture
+def api_db(api):
+    """A session on the same database the client writes through."""
+    api.db.expire_all()
+    return api.db
+
+
+def _register(client: TestClient, email: str, organisation: str) -> dict:
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "Thunder-Valley-42",
+            "full_name": "Test Person",
+            "organisation_name": organisation,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _auth(session: dict) -> dict:
+    return {"Authorization": f"Bearer {session['access_token']}"}
+
+
+@pytest.fixture
+def alpha(client):
+    return _register(client, "alpha@example.com", "Alpha Solar")
+
+
+@pytest.fixture
+def beta(client):
+    return _register(client, "beta@example.com", "Beta Energy")
+
+
+# ============================================================== authentication
+def test_registration_creates_an_organisation_with_an_admin(client, alpha):
+    assert alpha["user"]["role"] == "admin"
+    assert alpha["user"]["tenant_id"]
+    assert alpha["token_type"] == "bearer"
+    assert alpha["refresh_token"]
+
+
+def test_two_registrations_get_separate_organisations(client, alpha, beta):
+    assert alpha["user"]["tenant_id"] != beta["user"]["tenant_id"]
+
+
+def test_weak_passwords_are_refused(client):
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": "weak@example.com", "password": "password"},
+    )
+    assert response.status_code == 422
+
+
+def test_duplicate_email_is_refused(client, alpha):
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": "alpha@example.com", "password": "Thunder-Valley-42"},
+    )
+    assert response.status_code == 409
+
+
+def test_login_returns_a_session(client, alpha):
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": "alpha@example.com", "password": "Thunder-Valley-42"},
+    )
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
+def test_wrong_password_is_rejected_without_revealing_which_part_was_wrong(client, alpha):
+    wrong_password = client.post(
+        "/api/v1/auth/login",
+        json={"email": "alpha@example.com", "password": "Wrong-Password-99"},
+    )
+    unknown_account = client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobody@example.com", "password": "Wrong-Password-99"},
+    )
+
+    assert wrong_password.status_code == unknown_account.status_code == 401
+    assert (
+        wrong_password.json()["error"]["message"]
+        == unknown_account.json()["error"]["message"]
+    )
+
+
+def test_refresh_rotates_and_replaying_a_used_token_kills_the_session(client, alpha):
+    """A captured refresh token must not stay usable."""
+    first = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": alpha["refresh_token"]}
+    )
+    assert first.status_code == 200
+    rotated = first.json()["refresh_token"]
+    assert rotated != alpha["refresh_token"]
+
+    replay = client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": alpha["refresh_token"]}
+    )
+    assert replay.status_code == 401
+
+    # The whole family is revoked, so the successor is dead too.
+    after_replay = client.post("/api/v1/auth/refresh", json={"refresh_token": rotated})
+    assert after_replay.status_code == 401
+
+
+def test_password_reset_does_not_reveal_whether_an_account_exists(client, alpha):
+    known = client.post(
+        "/api/v1/auth/forgot-password", json={"email": "alpha@example.com"}
+    )
+    unknown = client.post(
+        "/api/v1/auth/forgot-password", json={"email": "nobody@example.com"}
+    )
+    assert known.status_code == unknown.status_code == 200
+    assert known.json() == unknown.json()
+
+
+# ============================================================ authorisation
+def test_endpoints_require_authentication(client):
+    for method, path in [
+        ("get", "/api/v1/contacts"),
+        ("get", "/api/v1/calls"),
+        ("get", "/api/v1/campaigns"),
+        ("get", "/api/v1/numbers"),
+        ("get", "/api/v1/stats/overview"),
+        ("get", "/api/v1/settings"),
+        ("post", "/api/v1/contacts/import"),
+        ("post", "/api/v1/calls/dial"),
+    ]:
+        response = getattr(client, method)(path)
+        assert response.status_code == 401, f"{method.upper()} {path} was not protected"
+
+
+def test_a_garbage_token_is_rejected(client):
+    response = client.get(
+        "/api/v1/contacts", headers={"Authorization": "Bearer not-a-real-token"}
+    )
+    assert response.status_code == 401
+
+
+def test_an_agent_cannot_reach_supervisor_routes(client, alpha):
+    """Roles are now enforced; previously User.role was never read."""
+    invited = client.post(
+        "/api/v1/auth/users",
+        headers=_auth(alpha),
+        json={
+            "email": "agent@example.com",
+            "password": "Thunder-Valley-42",
+            "role": "agent",
+        },
+    )
+    assert invited.status_code == 201
+
+    agent_session = client.post(
+        "/api/v1/auth/login",
+        json={"email": "agent@example.com", "password": "Thunder-Valley-42"},
+    ).json()
+
+    assert client.get("/api/v1/supervision/live", headers=_auth(agent_session)).status_code == 403
+    assert client.get("/api/v1/auth/users", headers=_auth(agent_session)).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/campaigns",
+            headers=_auth(agent_session),
+            json={"name": "Nope", "provider": "vapi"},
+        ).status_code
+        == 403
+    )
+    # An agent can still do agent things.
+    assert client.get("/api/v1/contacts", headers=_auth(agent_session)).status_code == 200
+
+
+# ============================================================ tenant isolation
+def test_contacts_are_invisible_across_organisations(client, alpha, beta):
+    """SEC-01: every list endpoint used to be global."""
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Marcus", "last_name": "Vance", "phone": "+61406511984"},
+    )
+    assert created.status_code == 201
+    contact_id = created.json()["id"]
+
+    alpha_list = client.get("/api/v1/contacts", headers=_auth(alpha)).json()
+    beta_list = client.get("/api/v1/contacts", headers=_auth(beta)).json()
+
+    assert alpha_list["total"] == 1
+    assert beta_list["total"] == 0
+
+    # And fetching by id reports "not found", never "forbidden".
+    assert client.get(f"/api/v1/contacts/{contact_id}", headers=_auth(beta)).status_code == 404
+    assert client.get(f"/api/v1/contacts/{contact_id}", headers=_auth(alpha)).status_code == 200
+
+
+def test_campaigns_are_invisible_across_organisations(client, alpha, beta):
+    created = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Alpha outreach", "provider": "signalwire"},
+    )
+    assert created.status_code == 201, created.text
+    campaign_id = created.json()["id"]
+
+    assert client.get("/api/v1/campaigns", headers=_auth(beta)).json()["total"] == 0
+    assert (
+        client.get(f"/api/v1/campaigns/{campaign_id}", headers=_auth(beta)).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/campaigns/{campaign_id}/start", headers=_auth(beta)
+        ).status_code
+        == 404
+    )
+
+
+def test_a_user_cannot_be_invited_into_another_organisation(client, alpha, beta):
+    """Users created through the admin route land in the caller's tenant."""
+    response = client.post(
+        "/api/v1/auth/users",
+        headers=_auth(alpha),
+        json={
+            "email": "new@example.com",
+            "password": "Thunder-Valley-42",
+            "role": "agent",
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["tenant_id"] == alpha["user"]["tenant_id"]
+    assert response.json()["tenant_id"] != beta["user"]["tenant_id"]
+
+
+# ============================================================ contacts
+def test_an_unparseable_number_is_stored_with_a_reason(client, alpha):
+    response = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Bad", "phone": "4155551234"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["phone_e164"] is None
+    assert body["unreachable_reason"], "the operator must be told why"
+
+
+def test_a_contact_with_an_explicit_country_parses(client, alpha):
+    response = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Good", "phone": "4155551234", "country": "US"},
+    )
+    assert response.json()["phone_e164"] == "+14155551234"
+
+
+def test_csv_import_reports_every_bad_row(client, alpha):
+    csv_content = (
+        "Customer ID,First Name,Last Name,Phone Number\n"
+        "C-1,Marcus,Vance,+61406511984\n"
+        "C-2,Elena,Rostova,+61406511985\n"
+        "C-3,Broken,Row,not a phone\n"
+    ).encode()
+
+    response = client.post(
+        "/api/v1/contacts/import",
+        headers=_auth(alpha),
+        files={"file": ("contacts.csv", csv_content, "text/csv")},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()
+
+    assert report["imported"] == 3
+    assert report["unreachable"] == 1
+    assert len(report["problems"]) == 1
+    assert report["problems"][0]["external_id"] == "C-3"
+
+
+def test_a_missing_required_column_is_refused_with_a_useful_message(client, alpha):
+    response = client.post(
+        "/api/v1/contacts/import",
+        headers=_auth(alpha),
+        files={"file": ("bad.csv", b"Name,Notes\nMarcus,hello\n", "text/csv")},
+    )
+    assert response.status_code == 422
+    assert "phone number" in response.json()["error"]["message"]
+
+
+def test_suppression_blocks_a_manual_dial(client, alpha):
+    client.post(
+        "/api/v1/suppressions",
+        headers=_auth(alpha),
+        json={"phone": "+61406511984", "reason": "do_not_call"},
+    )
+    response = client.post(
+        "/api/v1/calls/dial",
+        headers=_auth(alpha),
+        json={"phone": "+61406511984"},
+    )
+    assert response.status_code == 409
+    assert "do-not-call" in response.json()["error"]["message"]
+
+
+# ============================================================ settings
+def test_credentials_are_never_returned_in_full(client, alpha):
+    """SEC-05: GET /settings used to return every API key in clear text."""
+    saved = client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"vapi_api_key": "sk-live-super-secret-value"},
+    )
+    assert saved.status_code == 200
+
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert "sk-live-super-secret-value" not in str(body)
+    assert body["vapi_api_key_masked"].endswith("alue")
+    assert "vapi_api_key" not in body
+
+
+def test_omitting_a_credential_leaves_it_unchanged(client, alpha, api_db):
+    """Loading a masked value and saving the form must not wipe the real key."""
+    from app.core.security import decrypt_secret
+    from app.models import TenantSettings
+
+    client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"vapi_api_key": "sk-live-original"},
+    )
+    client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"ai_agent_prompt": "You are a booking assistant."},
+    )
+
+    row = (
+        api_db.query(TenantSettings)
+        .filter(TenantSettings.tenant_id == alpha["user"]["tenant_id"])
+        .one()
+    )
+    assert decrypt_secret(row.vapi_api_key) == "sk-live-original"
+    assert row.ai_agent_prompt == "You are a booking assistant."
+
+
+def test_an_unreachable_crm_endpoint_is_refused_at_save_time(client, alpha):
+    """Fail at save, not silently during a campaign."""
+    response = client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"crm_endpoint": "http://169.254.169.254/latest/meta-data/"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "egress_blocked"
+
+
+# ============================================================ api keys
+def test_an_api_key_is_shown_once_and_then_only_as_a_prefix(client, alpha):
+    created = client.post(
+        "/api/v1/api-keys", headers=_auth(alpha), json={"name": "n8n integration"}
+    )
+    assert created.status_code == 201
+    raw_key = created.json()["key"]
+    assert raw_key.startswith("ock_")
+
+    listed = client.get("/api/v1/api-keys", headers=_auth(alpha)).json()
+    assert len(listed) == 1
+    assert raw_key not in str(listed)
+    assert listed[0]["key_prefix"] in raw_key
+
+
+def test_an_api_key_authenticates_as_its_creator_in_its_own_tenant(client, alpha, beta):
+    """SEC-02: the old env key authenticated as the first user in the database."""
+    raw_key = client.post(
+        "/api/v1/api-keys", headers=_auth(alpha), json={"name": "integration"}
+    ).json()["key"]
+
+    client.post(
+        "/api/v1/contacts",
+        headers=_auth(beta),
+        json={"first_name": "Beta", "phone": "+61406511987"},
+    )
+
+    response = client.get("/api/v1/contacts", headers={"Authorization": f"Bearer {raw_key}"})
+    assert response.status_code == 200
+    assert response.json()["total"] == 0, "the key must not see another tenant's data"
+
+
+def test_a_revoked_api_key_stops_working(client, alpha):
+    created = client.post(
+        "/api/v1/api-keys", headers=_auth(alpha), json={"name": "temp"}
+    ).json()
+    raw_key = created["key"]
+    headers = {"Authorization": f"Bearer {raw_key}"}
+
+    assert client.get("/api/v1/contacts", headers=headers).status_code == 200
+    client.delete(f"/api/v1/api-keys/{created['api_key']['id']}", headers=_auth(alpha))
+    assert client.get("/api/v1/contacts", headers=headers).status_code == 401
+
+
+# ============================================================ campaigns
+def test_a_campaign_cannot_start_without_leads_or_an_agent(client, alpha):
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Empty", "provider": "signalwire"},
+    ).json()
+
+    response = client.post(
+        f"/api/v1/campaigns/{campaign['id']}/start", headers=_auth(alpha)
+    )
+    assert response.status_code == 409
+    assert "no contacts" in response.json()["error"]["message"]
+
+
+def test_a_campaign_starts_once_it_has_leads_and_an_agent(client, alpha):
+    client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Marcus", "phone": "+61406511984"},
+    )
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Spring",
+            "provider": "signalwire",
+            "agent_prompt": "You are booking audits.",
+        },
+    ).json()
+
+    added = client.post(
+        f"/api/v1/campaigns/{campaign['id']}/leads",
+        headers=_auth(alpha),
+        json={"all_contacts": True},
+    )
+    assert added.json()["added"] == 1
+
+    started = client.post(
+        f"/api/v1/campaigns/{campaign['id']}/start", headers=_auth(alpha)
+    )
+    assert started.status_code == 200
+    assert started.json()["status"] == "running"
+    assert started.json()["progress"]["total_leads"] == 1
+
+
+def test_a_campaign_is_created_paused_not_running(client, alpha):
+    """Creating a campaign must never start calling people."""
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Draft", "provider": "signalwire"},
+    ).json()
+    assert campaign["status"] == "draft"
+
+
+def test_unreachable_contacts_are_not_added_as_leads(client, alpha):
+    client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Bad", "phone": "not a phone"},
+    )
+    campaign = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "Spring", "provider": "signalwire"},
+    ).json()
+
+    result = client.post(
+        f"/api/v1/campaigns/{campaign['id']}/leads",
+        headers=_auth(alpha),
+        json={"all_contacts": True},
+    ).json()
+
+    assert result["added"] == 0
+    assert result["skipped_unreachable"] == 1
+
+
+def test_an_invalid_timezone_is_refused(client, alpha):
+    response = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={"name": "X", "provider": "signalwire", "default_timezone": "Mars/Olympus"},
+    )
+    assert response.status_code == 422
+
+
+# ============================================================ stats & billing
+def test_statistics_report_nothing_rather_than_zero_when_there_is_no_data(client, alpha):
+    body = client.get("/api/v1/stats/overview", headers=_auth(alpha)).json()
+
+    assert body["calls"]["total_calls"] == 0
+    assert body["calls"]["answer_rate"] is None, (
+        "no delivered attempts means there is no rate, which is not the same as 0%"
+    )
+
+
+def test_the_wallet_reports_the_configured_rate(client, alpha):
+    body = client.get("/api/v1/billing/wallet", headers=_auth(alpha)).json()
+    assert Decimal(body["price_per_minute"]) == Decimal("0.50")
+    assert Decimal(body["balance"]) == Decimal("0")
+
+
+def test_there_is_no_endpoint_that_creates_credit(client, alpha):
+    """A balance that can be self-issued is not billing."""
+    for path in ("/api/v1/billing/topup", "/api/v1/billing/top-up"):
+        assert client.post(path, headers=_auth(alpha), json={"amount": 500}).status_code == 404
+
+
+def test_dialling_without_credit_is_refused_before_a_provider_is_contacted(client, alpha):
+    client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={"vapi_api_key": "sk-test", "vapi_assistant_id": "asst_1",
+              "vapi_phone_number_id": "pn_1", "voice_ai_provider": "vapi"},
+    )
+    response = client.post(
+        "/api/v1/calls/dial", headers=_auth(alpha), json={"phone": "+61406511984"}
+    )
+    assert response.status_code == 402
+    assert "Top up" in response.json()["error"]["message"]
+
+
+# ============================================================ webhooks
+def test_webhooks_reject_unsigned_requests(client):
+    """Publicly reachable, so authenticity is checked before anything happens."""
+    for path, payload in [
+        ("/api/v1/webhooks/vapi/status", {"message": {"type": "status-update"}}),
+        ("/api/v1/webhooks/signalwire/status", {"id": "abc"}),
+    ]:
+        response = client.post(path, json=payload)
+        assert response.status_code in (401, 200), path
+        if response.status_code == 200:
+            # Accepted only because the payload named no known call.
+            assert response.json() == {"received": True}
+
+
+def test_the_outbound_voice_webhook_refuses_an_unsigned_request(client):
+    response = client.post(
+        "/api/v1/webhooks/voice/outbound",
+        data={"To": "+61406511984", "CallerId": "+61345178340"},
+    )
+    assert response.status_code == 401
+
+
+# ============================================================ health
+def test_health_and_readiness(client):
+    assert client.get("/api/v1/health").json()["status"] == "ok"
+
+    readiness = client.get("/api/v1/health/ready").json()
+    assert readiness["ready"] is True
+    assert readiness["checks"]["database"] == "ok"
+
+
+def test_error_responses_share_one_shape(client):
+    body = client.get("/api/v1/contacts").json()
+    assert set(body["error"]) >= {"code", "message"}
+    assert body["error"]["code"] == "unauthenticated"

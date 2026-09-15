@@ -1,0 +1,327 @@
+"""Campaigns and their leads.
+
+The key behavioural change: a campaign now has a start control that actually
+starts something. ``POST /campaigns/{id}/start`` moves it to ``running``, which
+is the only state the dialer claims work from.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Annotated, Optional
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import func, select
+
+from app.core.deps import Scope, SupervisorScope
+from app.core.errors import ConflictError, ValidationError
+from app.models.calling import Call, Campaign, CampaignLead
+from app.models.crm import Customer
+from app.models.enums import CampaignStatus, LeadStatus, Provider, TERMINAL_LEAD_STATUSES
+from app.models.tenancy import AuditLog
+from app.providers.registry import configured_voice_providers
+from app.schemas.common import Acknowledged, Page, PageParams
+from app.schemas.models import (
+    AddLeadsRequest,
+    AddLeadsResult,
+    CampaignCreateRequest,
+    CampaignOut,
+    CampaignProgressOut,
+    CampaignUpdateRequest,
+    LeadOut,
+)
+from app.services import stats as stats_service
+from app.workers import dialer as dialer_worker
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/campaigns", tags=["campaigns"])
+
+
+def _with_progress(scope: Scope, campaign: Campaign) -> CampaignOut:
+    """Progress is computed, never read from a stored column.
+
+    ``calls_made`` and ``success_rate`` used to be columns written once at
+    creation, so every campaign card reported 0% forever.
+    """
+    out = CampaignOut.model_validate(campaign)
+    out.progress = CampaignProgressOut.model_validate(
+        stats_service.campaign_progress(
+            scope.db, tenant_id=scope.tenant_id, campaign_id=campaign.id
+        )
+    )
+    return out
+
+
+@router.get("", response_model=Page[CampaignOut])
+def list_campaigns(
+    scope: Scope,
+    params: Annotated[PageParams, Depends()],
+    status_filter: Optional[CampaignStatus] = Query(None, alias="status"),
+) -> Page[CampaignOut]:
+    query = scope.query(Campaign)
+    if status_filter is not None:
+        query = query.where(Campaign.status == status_filter)
+
+    total = scope.db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    rows = (
+        scope.db.execute(
+            query.order_by(Campaign.id.desc()).offset(params.offset).limit(params.limit)
+        )
+        .scalars()
+        .all()
+    )
+    return Page.of([_with_progress(scope, row) for row in rows], total=total, params=params)
+
+
+@router.get("/{campaign_id}", response_model=CampaignOut)
+def get_campaign(campaign_id: int, scope: Scope) -> CampaignOut:
+    return _with_progress(scope, scope.get(Campaign, campaign_id, label="Campaign"))
+
+
+@router.post("", response_model=CampaignOut, status_code=status.HTTP_201_CREATED)
+def create_campaign(data: CampaignCreateRequest, scope: SupervisorScope) -> CampaignOut:
+    """Create a campaign as a draft.
+
+    It does not dial until it is started, so building one is never a
+    destructive act.
+    """
+    available = configured_voice_providers(scope.db, scope.tenant_id)
+    if data.provider not in available:
+        raise ValidationError(
+            f"{data.provider.value} is not available for this organisation. "
+            f"Configured: {', '.join(p.value for p in available) or 'none'}."
+        )
+
+    existing = scope.db.execute(
+        scope.query(Campaign).where(Campaign.name == data.name.strip())
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise ConflictError("A campaign with that name already exists.")
+
+    campaign = Campaign(
+        name=data.name.strip(),
+        description=data.description,
+        provider=data.provider,
+        voice_agent_id=data.voice_agent_id,
+        agent_prompt=data.agent_prompt,
+        status=CampaignStatus.DRAFT,
+        created_by_user_id=scope.user_id,
+        max_concurrent_calls=data.max_concurrent_calls,
+        calls_per_minute=data.calls_per_minute,
+        max_attempts=data.max_attempts,
+        retry_backoff_minutes=data.retry_backoff_minutes,
+        calling_window_start=data.calling_window_start,
+        calling_window_end=data.calling_window_end,
+        calling_days=data.calling_days,
+        default_timezone=data.default_timezone,
+    )
+    scope.add(campaign)
+    scope.commit()
+    return _with_progress(scope, campaign)
+
+
+@router.patch("/{campaign_id}", response_model=CampaignOut)
+def update_campaign(
+    campaign_id: int, data: CampaignUpdateRequest, scope: SupervisorScope
+) -> CampaignOut:
+    campaign = scope.get(Campaign, campaign_id, label="Campaign")
+
+    for field, value in data.model_dump(exclude_unset=True).items():
+        if value is not None:
+            setattr(campaign, field, value)
+
+    if campaign.calling_window_start == campaign.calling_window_end:
+        raise ValidationError("The calling window must be longer than zero minutes.")
+
+    scope.commit()
+    return _with_progress(scope, campaign)
+
+
+# -------------------------------------------------------------------- control
+@router.post("/{campaign_id}/start", response_model=CampaignOut)
+def start_campaign(campaign_id: int, scope: SupervisorScope) -> CampaignOut:
+    """Begin dialling.
+
+    Refuses when the campaign cannot actually place a call, rather than moving
+    to "running" and silently doing nothing — which is how the previous
+    behaviour looked from the outside.
+    """
+    campaign = scope.get(Campaign, campaign_id, label="Campaign")
+
+    if campaign.status is CampaignStatus.RUNNING:
+        return _with_progress(scope, campaign)
+    if campaign.status is CampaignStatus.ARCHIVED:
+        raise ConflictError("This campaign is archived.")
+
+    pending = scope.db.execute(
+        select(func.count(CampaignLead.id)).where(
+            CampaignLead.campaign_id == campaign.id,
+            CampaignLead.status.notin_([s for s in TERMINAL_LEAD_STATUSES]),
+        )
+    ).scalar_one()
+    if not pending:
+        raise ConflictError(
+            "This campaign has no contacts left to call. Add leads before starting it."
+        )
+
+    if not campaign.voice_agent_id and not (campaign.agent_prompt or "").strip():
+        raise ConflictError(
+            "This campaign has no agent. Choose an assistant or write a prompt first."
+        )
+    if campaign.created_by_user_id is None:
+        raise ConflictError("This campaign has no owner to bill. Reassign it first.")
+
+    campaign.status = CampaignStatus.RUNNING
+    campaign.starts_at = campaign.starts_at or datetime.now(timezone.utc)
+    campaign.completed_at = None
+    scope.db.add(
+        AuditLog(
+            tenant_id=scope.tenant_id,
+            actor_user_id=scope.user_id,
+            action="CAMPAIGN_STARTED",
+            entity_type="campaign",
+            entity_id=str(campaign.id),
+            detail={"pending_leads": int(pending)},
+        )
+    )
+    scope.commit()
+
+    # Nudge this process's worker so the first call goes out now rather than
+    # after the idle backoff. Other instances still pick the campaign up on
+    # their next poll, so nothing depends on this having worked.
+    woken = dialer_worker.request_pass()
+    logger.info(
+        "campaign_started tenant_id=%s campaign_id=%s pending=%s woke_local_worker=%s",
+        scope.tenant_id,
+        campaign.id,
+        pending,
+        woken,
+    )
+    return _with_progress(scope, campaign)
+
+
+@router.post("/{campaign_id}/pause", response_model=CampaignOut)
+def pause_campaign(campaign_id: int, scope: SupervisorScope) -> CampaignOut:
+    """Stop claiming new leads.
+
+    Calls already in flight are left to finish; cutting them off mid-sentence
+    would be worse for the person on the other end than letting them complete.
+    """
+    campaign = scope.get(Campaign, campaign_id, label="Campaign")
+    campaign.status = CampaignStatus.PAUSED
+    scope.db.add(
+        AuditLog(
+            tenant_id=scope.tenant_id,
+            actor_user_id=scope.user_id,
+            action="CAMPAIGN_PAUSED",
+            entity_type="campaign",
+            entity_id=str(campaign.id),
+        )
+    )
+    scope.commit()
+    return _with_progress(scope, campaign)
+
+
+@router.post("/{campaign_id}/archive", response_model=Acknowledged)
+def archive_campaign(campaign_id: int, scope: SupervisorScope) -> Acknowledged:
+    campaign = scope.get(Campaign, campaign_id, label="Campaign")
+    campaign.status = CampaignStatus.ARCHIVED
+    scope.db.execute(
+        CampaignLead.__table__.update()
+        .where(
+            CampaignLead.campaign_id == campaign.id,
+            CampaignLead.status.notin_([s for s in TERMINAL_LEAD_STATUSES]),
+        )
+        .values(status=LeadStatus.CANCELLED, status_reason="Campaign archived.")
+    )
+    scope.commit()
+    return Acknowledged(message="Campaign archived and its remaining leads cancelled.")
+
+
+# ---------------------------------------------------------------------- leads
+@router.get("/{campaign_id}/leads", response_model=Page[LeadOut])
+def list_leads(
+    campaign_id: int,
+    scope: Scope,
+    params: Annotated[PageParams, Depends()],
+    status_filter: Optional[LeadStatus] = Query(None, alias="status"),
+) -> Page[LeadOut]:
+    scope.get(Campaign, campaign_id, label="Campaign")
+
+    query = scope.query(CampaignLead).where(CampaignLead.campaign_id == campaign_id)
+    if status_filter is not None:
+        query = query.where(CampaignLead.status == status_filter)
+
+    total = scope.db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    rows = (
+        scope.db.execute(
+            query.order_by(CampaignLead.id).offset(params.offset).limit(params.limit)
+        )
+        .scalars()
+        .all()
+    )
+    return Page.of(
+        [LeadOut.model_validate(row) for row in rows], total=total, params=params
+    )
+
+
+@router.post("/{campaign_id}/leads", response_model=AddLeadsResult)
+def add_leads(campaign_id: int, data: AddLeadsRequest, scope: SupervisorScope) -> AddLeadsResult:
+    """Add contacts to a campaign.
+
+    Contacts whose number could not be parsed are reported rather than added:
+    a lead the dialer can never call is not progress.
+    """
+    campaign = scope.get(Campaign, campaign_id, label="Campaign")
+
+    query = scope.query(Customer)
+    if data.contact_ids:
+        query = query.where(Customer.id.in_(data.contact_ids[:10_000]))
+    elif not data.all_contacts:
+        raise ValidationError("Choose contacts to add, or select all contacts.")
+
+    candidates = scope.db.execute(query).scalars().all()
+    existing = {
+        lead_customer_id
+        for (lead_customer_id,) in scope.db.execute(
+            select(CampaignLead.customer_id).where(CampaignLead.campaign_id == campaign_id)
+        ).all()
+    }
+
+    added = already = unreachable = 0
+    for customer in candidates:
+        if customer.id in existing:
+            already += 1
+            continue
+        if not customer.phone_e164:
+            unreachable += 1
+            continue
+        scope.add(
+            CampaignLead(
+                campaign_id=campaign.id,
+                customer_id=customer.id,
+                status=LeadStatus.PENDING,
+            )
+        )
+        added += 1
+
+    scope.commit()
+    return AddLeadsResult(
+        added=added, already_present=already, skipped_unreachable=unreachable
+    )
+
+
+@router.delete("/{campaign_id}/leads/{lead_id}", response_model=Acknowledged)
+def remove_lead(campaign_id: int, lead_id: int, scope: SupervisorScope) -> Acknowledged:
+    lead = scope.get(CampaignLead, lead_id, label="Lead")
+    if lead.campaign_id != campaign_id:
+        raise ValidationError("That lead does not belong to this campaign.")
+    if lead.status is LeadStatus.DIALING:
+        raise ConflictError("That contact is being called right now.")
+
+    lead.status = LeadStatus.CANCELLED
+    lead.status_reason = "Removed from the campaign."
+    lead.next_attempt_at = None
+    scope.commit()
+    return Acknowledged(message="Lead removed from the campaign.")
