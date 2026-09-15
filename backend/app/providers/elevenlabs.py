@@ -41,14 +41,11 @@ PROVIDER_LABEL = "ElevenLabs"
 #: Largest page the voices endpoint accepts. Paging at the maximum keeps the
 #: number of upstream round trips down when a catalogue is walked in full.
 MAX_PAGE_SIZE = 100
-#: Ceiling on a full walk, so a very large voice library cannot turn one API
-#: request of ours into an unbounded number of theirs.
-MAX_PAGES = 20
-
 #: ElevenLabs' own term for a voice it publishes itself, as opposed to one an
 #: account cloned or designed. This is the distinction SignalWire's catalogue
-#: follows, so it is the distinction the engine capability check uses.
-STOCK_CATEGORIES = ("premade",)
+#: follows, so it is the distinction the engine capability check uses — named
+#: once here and asked for by name, never spelled out at a call site.
+STOCK_CATEGORY = "premade"
 
 
 @dataclass(frozen=True)
@@ -71,7 +68,7 @@ class Voice:
     def is_stock(self) -> bool:
         """True for a voice ElevenLabs publishes, false for a cloned or
         designed voice belonging to this account."""
-        return self.category in STOCK_CATEGORIES
+        return self.category == STOCK_CATEGORY
 
 
 @dataclass(frozen=True)
@@ -203,30 +200,6 @@ class ElevenLabsClient:
             has_more=bool(payload.get("has_more")) if isinstance(payload, Mapping) else False,
             total_count=payload.get("total_count") if isinstance(payload, Mapping) else None,
         )
-
-    async def iter_all_voices(self, *, category: Optional[str] = None) -> list[Voice]:
-        """The whole catalogue, followed to the end of the cursor.
-
-        Used where a selection has to be *checked* rather than browsed, so the
-        answer cannot depend on which page the voice happened to fall on.
-        """
-        collected: list[Voice] = []
-        token: Optional[str] = None
-        for _ in range(MAX_PAGES):
-            page = await self.list_voices(
-                category=category, page_size=MAX_PAGE_SIZE, page_token=token
-            )
-            collected.extend(page.voices)
-            if not page.has_more or not page.next_page_token:
-                break
-            token = page.next_page_token
-        else:
-            logger.warning(
-                "elevenlabs_catalogue_truncated pages=%s collected=%s",
-                MAX_PAGES,
-                len(collected),
-            )
-        return collected
 
     async def get_voice(self, voice_id: str) -> Voice:
         payload = await self._request("GET", f"/v1/voices/{voice_id}")

@@ -31,7 +31,13 @@ from app.models.calling import Campaign
 from app.models.enums import Provider
 from app.models.tenancy import TenantSettings
 from app.providers.base import ProviderCredentials, VoiceSpec
-from app.providers.elevenlabs import ElevenLabsClient, Voice, VoiceModel, VoicePage
+from app.providers.elevenlabs import (
+    STOCK_CATEGORY,
+    ElevenLabsClient,
+    Voice,
+    VoiceModel,
+    VoicePage,
+)
 from app.providers.registry import voice_engine_supports_custom_voices
 from app.schemas.models import VoiceSettings
 
@@ -97,7 +103,7 @@ async def catalogue(
     custom_ok = supports_custom_voices(provider)
     page = await client(db, tenant_id).list_voices(
         search=search,
-        category=None if custom_ok else "premade",
+        category=None if custom_ok else STOCK_CATEGORY,
         page_size=page_size,
         page_token=page_token,
     )
