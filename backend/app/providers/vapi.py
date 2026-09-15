@@ -1,0 +1,353 @@
+"""Vapi adapter.
+
+Vapi hosts both the agent and the telephony, so a call is addressed by
+``assistantId`` plus ``phoneNumberId`` rather than by an E.164 caller ID we own.
+
+Credentials are tenant-owned: each organisation brings its own API key, so a
+failure here is reported as the tenant's configuration problem, not ours.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Mapping, Optional
+
+import httpx
+
+from app.core.errors import ProviderError, ProviderNotConfiguredError
+from app.models.enums import CallStatus, Provider
+from app.providers.base import (
+    AgentSpec,
+    CallSnapshot,
+    OutboundCallRequest,
+    PlacedCall,
+    ProviderCredentials,
+)
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://api.vapi.ai"
+PROVIDER_LABEL = "Vapi"
+
+#: Vapi call states mapped onto the platform's vocabulary.
+_STATUS = {
+    "queued": CallStatus.QUEUED,
+    "scheduled": CallStatus.QUEUED,
+    "ringing": CallStatus.RINGING,
+    "in-progress": CallStatus.IN_PROGRESS,
+    "forwarding": CallStatus.IN_PROGRESS,
+    "ended": CallStatus.COMPLETED,
+}
+
+#: Webhook message types that carry a full call object worth persisting.
+_CALL_MESSAGE_TYPES = {"end-of-call-report", "status-update", "hang", "speech-update"}
+
+
+class VapiProvider:
+    name = Provider.VAPI
+    uses_owned_caller_id = False
+
+    def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
+        if not credentials.api_key:
+            raise ProviderNotConfiguredError(
+                "No Vapi API key is configured. Add one under Settings before "
+                "placing calls.",
+                provider=PROVIDER_LABEL,
+            )
+        self._api_key = credentials.api_key
+        self._timeout = timeout
+
+    # ------------------------------------------------------------- transport
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.request(
+                    method, f"{BASE_URL}{path}", headers=self._headers, **kwargs
+                )
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                "Could not reach the voice provider. Try again shortly.",
+                provider=PROVIDER_LABEL,
+                upstream=str(exc),
+            ) from exc
+
+        if response.status_code == 401:
+            raise ProviderError(
+                "The Vapi API key was rejected. Check it under Settings.",
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:500],
+            )
+        if response.status_code == 404:
+            raise ProviderError(
+                "The voice provider does not recognise that call or assistant.",
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:500],
+            )
+        if response.status_code == 429:
+            raise ProviderError(
+                "The voice provider is rate limiting this account. Reduce campaign pacing.",
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:500],
+            )
+        if response.status_code >= 400:
+            raise ProviderError(
+                _readable_error(response),
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:1000],
+            )
+
+        if not response.content:
+            return {}
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ProviderError(
+                "The voice provider returned a response that could not be read.",
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:500],
+            ) from exc
+
+    # ----------------------------------------------------------------- calls
+    async def place_call(self, request: OutboundCallRequest) -> PlacedCall:
+        if not request.agent.agent_id:
+            raise ProviderNotConfiguredError(
+                "This campaign has no Vapi assistant selected.",
+                provider=PROVIDER_LABEL,
+            )
+        if not request.from_number_id:
+            raise ProviderNotConfiguredError(
+                "No Vapi phone number is configured for outbound calls.",
+                provider=PROVIDER_LABEL,
+            )
+
+        body: dict[str, Any] = {
+            "assistantId": request.agent.agent_id,
+            "phoneNumberId": request.from_number_id,
+            "customer": {"number": request.to_number},
+        }
+        if request.caller_name:
+            body["customer"]["name"] = request.caller_name
+        # Contact data travels as assistant variables, so a contact whose name
+        # reads like an instruction cannot steer the agent.
+        if request.agent.context:
+            body["assistantOverrides"] = {
+                "variableValues": dict(request.agent.context)
+            }
+        if request.agent.first_message:
+            body.setdefault("assistantOverrides", {})["firstMessage"] = (
+                request.agent.first_message
+            )
+        if request.max_duration_seconds:
+            body.setdefault("assistantOverrides", {})["maxDurationSeconds"] = (
+                request.max_duration_seconds
+            )
+
+        payload = await self._request("POST", "/call", json=body)
+        call_id = (payload or {}).get("id")
+        if not call_id:
+            raise ProviderError(
+                "The voice provider accepted the request but returned no call id.",
+                provider=PROVIDER_LABEL,
+                upstream=str(payload)[:500],
+            )
+        return PlacedCall(
+            provider_call_id=str(call_id),
+            status=_status_from(payload.get("status")),
+            raw=payload,
+        )
+
+    async def fetch_call(self, provider_call_id: str) -> CallSnapshot:
+        payload = await self._request("GET", f"/call/{provider_call_id}")
+        return self._snapshot(payload)
+
+    async def cancel_call(self, provider_call_id: str) -> bool:
+        try:
+            await self._request(
+                "PATCH", f"/call/{provider_call_id}", json={"status": "ended"}
+            )
+            return True
+        except ProviderError:
+            # A call that has already ended cannot be cancelled; that is not an
+            # error the operator needs to see.
+            return False
+
+    async def list_assistants(self) -> list[dict]:
+        payload = await self._request("GET", "/assistant")
+        return payload if isinstance(payload, list) else payload.get("data", [])
+
+    async def list_phone_numbers(self) -> list[dict]:
+        payload = await self._request("GET", "/phone-number")
+        return payload if isinstance(payload, list) else payload.get("data", [])
+
+    async def fetch_assistant(self, assistant_id: str) -> dict:
+        return await self._request("GET", f"/assistant/{assistant_id}")
+
+    # -------------------------------------------------------------- webhooks
+    def parse_webhook(self, payload: Mapping[str, Any]) -> Optional[CallSnapshot]:
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else None
+        if message is None:
+            return self._snapshot(payload) if payload.get("id") else None
+
+        message_type = (message.get("type") or "").strip()
+        call = message.get("call") if isinstance(message.get("call"), dict) else {}
+        if message_type not in _CALL_MESSAGE_TYPES and not call.get("id"):
+            return None
+
+        merged: dict[str, Any] = dict(call)
+        for key in ("endedReason", "status", "transcript", "summary", "recordingUrl"):
+            if message.get(key) and not merged.get(key):
+                merged[key] = message[key]
+        if isinstance(message.get("artifact"), dict):
+            merged["artifact"] = {
+                **(merged.get("artifact") if isinstance(merged.get("artifact"), dict) else {}),
+                **message["artifact"],
+            }
+        if isinstance(message.get("analysis"), dict):
+            merged["analysis"] = message["analysis"]
+        if message.get("durationSeconds") is not None:
+            merged["durationSeconds"] = message["durationSeconds"]
+        if message.get("cost") is not None:
+            merged["cost"] = message["cost"]
+
+        if not merged.get("id"):
+            return None
+        return self._snapshot(merged)
+
+    # ------------------------------------------------------------- mapping
+    def _snapshot(self, payload: Mapping[str, Any]) -> CallSnapshot:
+        artifact = payload.get("artifact") if isinstance(payload.get("artifact"), dict) else {}
+        analysis = payload.get("analysis") if isinstance(payload.get("analysis"), dict) else {}
+        recording = (
+            artifact.get("recording") if isinstance(artifact.get("recording"), dict) else {}
+        )
+
+        started = _timestamp(payload.get("startedAt"))
+        ended = _timestamp(payload.get("endedAt"))
+        duration = payload.get("durationSeconds")
+        if duration is None and started and ended:
+            duration = int((ended - started).total_seconds())
+
+        transcript = _text(payload.get("transcript")) or _text(artifact.get("transcript"))
+        if not transcript:
+            transcript = _transcript_from_messages(
+                artifact.get("messages") or payload.get("messages")
+            )
+
+        return CallSnapshot(
+            provider_call_id=str(payload.get("id") or ""),
+            status=_status_from(payload.get("status"), payload.get("endedReason")),
+            ended_reason=_text(payload.get("endedReason")),
+            # Vapi reports no explicit answered flag; a start timestamp is the
+            # closest real signal, and the shared classifier uses it only to
+            # demote an over-confident reason code.
+            answered=bool(started) if started or ended else None,
+            started_at=started,
+            answered_at=started,
+            ended_at=ended,
+            duration_seconds=int(duration) if duration is not None else None,
+            recording_url=_text(payload.get("recordingUrl"))
+            or _text(artifact.get("recordingUrl"))
+            or _text(artifact.get("stereoRecordingUrl"))
+            or _text(recording.get("url")),
+            transcript=transcript,
+            summary=_text(analysis.get("summary")) or _text(payload.get("summary")),
+            sentiment_score=_sentiment_score(analysis),
+            sentiment_label=_text(analysis.get("sentiment")),
+            provider_cost=_number(payload.get("cost")),
+            raw=dict(payload),
+        )
+
+
+# ----------------------------------------------------------------- helpers
+def _status_from(value: Any, ended_reason: Any = None) -> CallStatus:
+    status = (str(value or "")).strip().lower()
+    if status in _STATUS:
+        return _STATUS[status]
+    if ended_reason:
+        return CallStatus.COMPLETED
+    return CallStatus.QUEUED
+
+
+def _text(value: Any) -> Optional[str]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def _number(value: Any) -> Optional[float]:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _timestamp(value: Any) -> Optional[datetime]:
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _sentiment_score(analysis: Mapping[str, Any]) -> Optional[float]:
+    """Only a number the provider actually supplied.
+
+    Nothing here infers sentiment locally: the softphone previously displayed a
+    hardcoded "Positive (0.88)" on every call, and an invented score is worse
+    than none.
+    """
+    for key in ("sentimentScore", "sentiment_score"):
+        score = _number(analysis.get(key))
+        if score is not None:
+            return score
+    return None
+
+
+def _transcript_from_messages(messages: Any) -> Optional[str]:
+    if not isinstance(messages, list):
+        return None
+    lines: list[str] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        role = (item.get("role") or "").strip().lower()
+        if role in {"system", "tool", "function", "tool_calls", "tool_call_result"}:
+            continue
+        content = item.get("message") or item.get("content") or item.get("transcript")
+        if isinstance(content, list):
+            content = " ".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
+        text = _text(content)
+        if not text:
+            continue
+        speaker = "Assistant" if role in {"bot", "assistant"} else "Caller"
+        lines.append(f"{speaker}: {text}")
+    return "\n".join(lines) or None
+
+
+def _readable_error(response: httpx.Response) -> str:
+    """A message for the operator; the provider's raw body stays in the log."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        message = body.get("message") or body.get("error")
+        if isinstance(message, list):
+            message = "; ".join(str(part) for part in message)
+        if isinstance(message, str) and message.strip():
+            return f"The voice provider rejected the call: {message.strip()[:300]}"
+    return "The voice provider rejected the call."

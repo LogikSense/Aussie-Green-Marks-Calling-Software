@@ -66,7 +66,10 @@ def db(engine) -> Session:
         yield session
     finally:
         session.close()
-        transaction.rollback()
+        # A test that provoked an IntegrityError may already have unwound the
+        # transaction; rolling back a dead one is not an error worth raising.
+        if transaction.is_active:
+            transaction.rollback()
         connection.close()
 
 
