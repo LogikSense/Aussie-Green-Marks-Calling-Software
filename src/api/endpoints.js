@@ -1,0 +1,136 @@
+/**
+ * The API surface, in one place.
+ *
+ * No component builds a URL or picks a method. When an endpoint moves, it moves
+ * here once — previously each screen hardcoded its own paths, which is how
+ * `/api/trigger-manual-call` and `/api/manual-call-trigger` both came to exist.
+ */
+import { api } from './client';
+
+export const auth = {
+  register: (payload) => api.post('/auth/register', payload),
+  login: (email, password) => api.post('/auth/login', { email, password }),
+  refresh: (refreshToken) => api.post('/auth/refresh', { refresh_token: refreshToken }),
+  logout: (refreshToken) => api.post('/auth/logout', { refresh_token: refreshToken }),
+  me: (options) => api.get('/auth/me', options),
+  changePassword: (currentPassword, newPassword) =>
+    api.post('/auth/change-password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  forgotPassword: (email) => api.post('/auth/forgot-password', { email }),
+  resetPassword: (token, newPassword) =>
+    api.post('/auth/reset-password', { token, new_password: newPassword }),
+  listUsers: (options) => api.get('/auth/users', options),
+  inviteUser: (payload) => api.post('/auth/users', payload),
+  deactivateUser: (userId) => api.post(`/auth/users/${userId}/deactivate`),
+};
+
+export const contacts = {
+  list: (query, options) => api.get('/contacts', { ...options, query }),
+  get: (id, options) => api.get(`/contacts/${id}`, options),
+  create: (payload) => api.post('/contacts', payload),
+  remove: (id) => api.delete(`/contacts/${id}`),
+  import: (file, country) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.upload('/contacts/import', formData, {
+      query: country ? { country } : undefined,
+    });
+  },
+};
+
+export const suppressions = {
+  list: (query, options) => api.get('/suppressions', { ...options, query }),
+  add: (payload) => api.post('/suppressions', payload),
+  remove: (phone) => api.delete(`/suppressions/${encodeURIComponent(phone)}`),
+};
+
+export const campaigns = {
+  list: (query, options) => api.get('/campaigns', { ...options, query }),
+  get: (id, options) => api.get(`/campaigns/${id}`, options),
+  create: (payload) => api.post('/campaigns', payload),
+  update: (id, payload) => api.patch(`/campaigns/${id}`, payload),
+  start: (id) => api.post(`/campaigns/${id}/start`),
+  pause: (id) => api.post(`/campaigns/${id}/pause`),
+  archive: (id) => api.post(`/campaigns/${id}/archive`),
+  listLeads: (id, query, options) => api.get(`/campaigns/${id}/leads`, { ...options, query }),
+  addLeads: (id, payload) => api.post(`/campaigns/${id}/leads`, payload),
+  removeLead: (id, leadId) => api.delete(`/campaigns/${id}/leads/${leadId}`),
+};
+
+export const calls = {
+  list: (query, options) => api.get('/calls', { ...options, query }),
+  get: (id, options) => api.get(`/calls/${id}`, options),
+  sync: (id) => api.post(`/calls/${id}/sync`),
+  cancel: (id) => api.post(`/calls/${id}/cancel`),
+  dial: (payload) => api.post('/calls/dial', payload),
+};
+
+export const numbers = {
+  list: (query, options) => api.get('/numbers', { ...options, query }),
+  providers: (options) => api.get('/numbers/providers', options),
+  available: (query, options) => api.get('/numbers/available', { ...options, query }),
+  purchase: (payload) => api.post('/numbers', payload),
+  sync: (provider) => api.post('/numbers/sync', undefined, { query: { provider } }),
+  assign: (id, payload) => api.post(`/numbers/${id}/assign`, payload),
+  setSpare: (id, isSpare) => api.post(`/numbers/${id}/spare`, undefined, { query: { is_spare: isSpare } }),
+  reportComplaint: (id, note) => api.post(`/numbers/${id}/complaint`, { note }),
+  refreshAttestation: (id) => api.post(`/numbers/${id}/attestation`),
+  rotate: (id, force = false) => api.post(`/numbers/${id}/rotate`, undefined, { query: { force } }),
+  release: (id) => api.delete(`/numbers/${id}`),
+};
+
+export const billing = {
+  wallet: (options) => api.get('/billing/wallet', options),
+  transactions: (query, options) => api.get('/billing/transactions', { ...options, query }),
+};
+
+export const settings = {
+  get: (options) => api.get('/settings', options),
+  update: (payload) => api.put('/settings', payload),
+  testVapi: () => api.post('/settings/test/vapi'),
+  testChatwoot: () => api.post('/settings/test/chatwoot'),
+};
+
+export const apiKeys = {
+  list: (options) => api.get('/api-keys', options),
+  create: (payload) => api.post('/api-keys', payload),
+  revoke: (id) => api.delete(`/api-keys/${id}`),
+};
+
+export const stats = {
+  overview: (days, options) => api.get('/stats/overview', { ...options, query: { days } }),
+  callSeries: (query, options) => api.get('/stats/calls/series', { ...options, query }),
+  outcomes: (days, options) => api.get('/stats/calls/outcomes', { ...options, query: { days } }),
+  agents: (days, options) => api.get('/stats/agents', { ...options, query: { days } }),
+};
+
+export const supervision = {
+  liveCalls: (options) => api.get('/supervision/live', options),
+  sessions: (options) => api.get('/supervision/sessions', options),
+  start: (callId, mode) => api.post('/supervision/start', { call_id: callId, mode }),
+  end: (sessionId) => api.post(`/supervision/${sessionId}/end`),
+  setHold: (callId, onHold) => api.post('/supervision/hold', { call_id: callId, on_hold: onHold }),
+  blindTransfer: (payload) => api.post('/supervision/transfer/blind', payload),
+  warmTransfer: (payload) => api.post('/supervision/transfer/warm', payload),
+  completeWarmTransfer: (transferId, bridge) =>
+    api.post('/supervision/transfer/warm/complete', { transfer_id: transferId, bridge }),
+};
+
+export const inbox = {
+  conversations: (query, options) => api.get('/inbox/conversations', { ...options, query }),
+  messages: (conversationId, options) =>
+    api.get(`/inbox/conversations/${conversationId}/messages`, options),
+  send: (conversationId, content) =>
+    api.post(`/inbox/conversations/${conversationId}/messages`, { content }),
+};
+
+export const telephony = {
+  token: () => api.post('/telephony/token'),
+  callerIds: (options) => api.get('/telephony/caller-ids', options),
+};
+
+export const health = {
+  readiness: (options) => api.get('/health/ready', options),
+};

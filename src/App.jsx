@@ -1,33 +1,179 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import { AuthProvider } from './context/AuthContext'
-import { ThemeProvider } from './context/ThemeContext'
-import ProtectedRoute from './components/ProtectedRoute'
-import Login from './pages/Login'
-import Register from './pages/Register'
-import OutcallingApp from './components/OutcallingApp'
+import React, { Suspense, lazy } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthProvider, useAuth } from './auth/AuthProvider';
+import { ThemeProvider } from './context/ThemeContext';
+import AppShell from './components/layout/AppShell';
+import { EmptyState, Button, Card, Spinner } from './components/ui';
+import {
+  ForgotPasswordPage,
+  LoginPage,
+  RegisterPage,
+  ResetPasswordPage,
+} from './pages/auth/AuthPages';
+/**
+ * Screens are loaded on demand.
+ *
+ * The charting library and the Twilio Voice SDK together are most of the
+ * bundle, and both are needed by one screen each. Loading them eagerly made
+ * every user download the softphone in order to look at a contact list.
+ */
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const ContactsPage = lazy(() => import('./pages/ContactsPage'));
+const CampaignsPage = lazy(() => import('./pages/CampaignsPage'));
+const CampaignDetailPage = lazy(() =>
+  import('./pages/CampaignsPage').then((module) => ({ default: module.CampaignDetailPage })),
+);
+const CallsPage = lazy(() => import('./pages/CallsPage'));
+const CallDetailPage = lazy(() =>
+  import('./pages/CallsPage').then((module) => ({ default: module.CallDetailPage })),
+);
+const NumbersPage = lazy(() => import('./pages/NumbersPage'));
+const SupervisionPage = lazy(() => import('./pages/SupervisionPage'));
+const InboxPage = lazy(() => import('./pages/InboxPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const DialerPage = lazy(() => import('./pages/DialerPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const ApiKeysPage = lazy(() =>
+  import('./pages/SettingsPage').then((module) => ({ default: module.ApiKeysPage })),
+);
+const SuppressionsPage = lazy(() =>
+  import('./pages/SettingsPage').then((module) => ({ default: module.SuppressionsPage })),
+);
+const TeamPage = lazy(() =>
+  import('./pages/SettingsPage').then((module) => ({ default: module.TeamPage })),
+);
 
-function App() {
+/**
+ * Routing.
+ *
+ * Every screen has a URL, so links work, the back button works, and a refresh
+ * keeps you where you were. The previous application held the current screen in
+ * `useState` and rendered a switch statement, which meant one URL for the whole
+ * product and no way to link anyone to anything.
+ */
+
+function RequireAuth({ children }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  const location = useLocation();
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Spinner label="Restoring your session" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    // Remembered so signing in returns you to where you were headed.
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+
+  return children;
+}
+
+/** Gates a route on a role, and explains rather than redirecting silently. */
+function RequireRole({ role, children }) {
+  const { hasRole } = useAuth();
+
+  if (!hasRole(role)) {
+    return (
+      <Card>
+        <EmptyState
+          title="You do not have access to this"
+          description={`This area is for ${role}s and above. Ask an administrator if you need it.`}
+          action={
+            <Button as="a" href="/" variant="outline">
+              Back to the dashboard
+            </Button>
+          }
+        />
+      </Card>
+    );
+  }
+
+  return children;
+}
+
+function NotFound() {
+  return (
+    <Card>
+      <EmptyState
+        title="Page not found"
+        description="That link does not lead anywhere in the application."
+        action={
+          <Button as="a" href="/" variant="outline">
+            Back to the dashboard
+          </Button>
+        }
+      />
+    </Card>
+  );
+}
+
+export default function App() {
   return (
     <ThemeProvider>
       <BrowserRouter>
         <AuthProvider>
           <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+
             <Route
-              path="/"
+              path="/*"
               element={
-                <ProtectedRoute>
-                  <OutcallingApp />
-                </ProtectedRoute>
+                <RequireAuth>
+                  <AppShell>
+                    <Suspense fallback={<Spinner label="Loading" />}>
+                    <Routes>
+                      <Route index element={<DashboardPage />} />
+
+                      <Route path="contacts" element={<ContactsPage />} />
+                      <Route path="suppressions" element={<SuppressionsPage />} />
+
+                      <Route path="campaigns" element={<CampaignsPage />} />
+                      <Route path="campaigns/:campaignId" element={<CampaignDetailPage />} />
+
+                      <Route path="calls" element={<CallsPage />} />
+                      <Route path="calls/:callId" element={<CallDetailPage />} />
+                      <Route path="dialer" element={<DialerPage />} />
+
+                      <Route path="numbers" element={<NumbersPage />} />
+                      <Route path="inbox" element={<InboxPage />} />
+                      <Route path="billing" element={<BillingPage />} />
+                      <Route path="api-keys" element={<ApiKeysPage />} />
+                      <Route path="settings" element={<SettingsPage />} />
+
+                      <Route
+                        path="supervision"
+                        element={
+                          <RequireRole role="supervisor">
+                            <SupervisionPage />
+                          </RequireRole>
+                        }
+                      />
+                      <Route
+                        path="team"
+                        element={
+                          <RequireRole role="admin">
+                            <TeamPage />
+                          </RequireRole>
+                        }
+                      />
+
+                      <Route path="*" element={<NotFound />} />
+                    </Routes>
+                    </Suspense>
+                  </AppShell>
+                </RequireAuth>
               }
             />
-            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </AuthProvider>
       </BrowserRouter>
     </ThemeProvider>
-  )
+  );
 }
-
-export default App
