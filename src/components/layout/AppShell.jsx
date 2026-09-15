@@ -153,9 +153,18 @@ function Sidebar({ sections, open, onClose }) {
       )}
       <aside
         className={cn(
+          // Phone: an overlay drawer, slid in and out.
           'fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-border bg-card',
-          'transition-transform lg:static lg:translate-x-0',
+          'transition-transform',
           open ? 'translate-x-0' : '-translate-x-full',
+          // Desktop: pinned to the viewport while the page scrolls past it.
+          //
+          // `self-start` matters as much as `sticky` here: this is a flex row,
+          // and the default `align-items: stretch` would make the sidebar as
+          // tall as the whole page, leaving it nothing to stick within. Pairing
+          // `h-screen` with `self-start` keeps it exactly one viewport tall, so
+          // `top-0` has somewhere to hold it.
+          'lg:sticky lg:top-0 lg:h-screen lg:self-start lg:translate-x-0',
         )}
       >
         <div className="flex h-16 items-center justify-between border-b border-border px-5">
