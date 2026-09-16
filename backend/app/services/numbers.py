@@ -37,7 +37,12 @@ from app.models.enums import (
 )
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import AuditLog, TenantSettings
-from app.providers.base import AvailableNumber, PurchasedNumber
+from app.providers.base import (
+    AvailableNumber,
+    NumberRegistration,
+    NumberSearch,
+    PurchasedNumber,
+)
 from app.providers.registry import get_number_provider
 from app.services import reputation
 
@@ -61,11 +66,9 @@ def inbound_voice_url() -> Optional[str]:
 
 # ------------------------------------------------------------------ inventory
 async def search(
-    *, provider: Provider, country: str, area_code: Optional[str] = None, limit: int = 20
+    db: Session, *, tenant_id: int, provider: Provider, query: NumberSearch
 ) -> list[AvailableNumber]:
-    return await get_number_provider(provider).search_numbers(
-        country=country, area_code=area_code, limit=limit
-    )
+    return await get_number_provider(db, tenant_id, provider).search_numbers(query)
 
 
 async def purchase(
@@ -76,6 +79,7 @@ async def purchase(
     phone_number: str,
     assigned_to_user_id: Optional[int] = None,
     actor_user_id: Optional[int] = None,
+    registration: Optional[NumberRegistration] = None,
 ) -> PhoneNumber:
     """Buy a number and record it against the tenant.
 
@@ -93,8 +97,10 @@ async def purchase(
     if existing is not None:
         raise ConflictError("That number is already in the platform's inventory.")
 
-    bought = await get_number_provider(provider).purchase_number(
-        parsed.e164, voice_url=inbound_voice_url()
+    bought = await get_number_provider(db, tenant_id, provider).purchase_number(
+        parsed.e164,
+        voice_url=inbound_voice_url(),
+        registration=registration,
     )
     record = _record_purchase(
         db,
@@ -155,7 +161,7 @@ async def sync_inventory(db: Session, *, tenant_id: int, provider: Provider) -> 
     believe are active but the carrier no longer lists are marked released, so
     the dialer stops choosing a caller ID that no longer exists.
     """
-    owned = await get_number_provider(provider).list_owned_numbers()
+    owned = await get_number_provider(db, tenant_id, provider).list_owned_numbers()
     seen: set[str] = set()
     changes = 0
 
@@ -208,7 +214,9 @@ async def release(
 ) -> None:
     """Give a number back to the carrier and mark it released."""
     if number.provider_sid:
-        await get_number_provider(number.provider).release_number(number.provider_sid)
+        await get_number_provider(
+            db, number.tenant_id, number.provider
+        ).release_number(number.provider_sid)
     else:
         logger.warning(
             "number_release_without_sid number_id=%s; marking released locally only",
@@ -235,7 +243,9 @@ async def refresh_attestation(db: Session, *, number: PhoneNumber) -> Optional[A
     Returns None when the carrier exposes no such lookup, leaving the stored
     attestation as unknown rather than assuming a level.
     """
-    info = await get_number_provider(number.provider).fetch_attestation(number.phone_number)
+    info = await get_number_provider(
+        db, number.tenant_id, number.provider
+    ).fetch_attestation(number.phone_number)
     if info is None:
         return None
     reputation.record_attestation(
@@ -394,10 +404,12 @@ def _claim_spare(db: Session, number: PhoneNumber) -> Optional[PhoneNumber]:
 
 async def _provision_replacement(db: Session, number: PhoneNumber) -> PhoneNumber:
     """Buy a like-for-like replacement in the same country and area."""
-    provider = get_number_provider(number.provider)
+    provider = get_number_provider(db, number.tenant_id, number.provider)
     country = number.country or "US"
 
-    available = await provider.search_numbers(country=country, limit=5)
+    available = await provider.search_numbers(
+        NumberSearch(country=country, limit=5, state=number.region)
+    )
     if not available:
         raise ProviderError(
             f"No numbers are currently available in {country}.",

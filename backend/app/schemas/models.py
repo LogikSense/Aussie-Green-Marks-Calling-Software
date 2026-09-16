@@ -178,6 +178,20 @@ class SuppressionCreateRequest(Schema):
     note: Optional[Annotated[str, Field(max_length=255)]] = None
 
 
+def _at_least_one_day(value: Optional[list[int]]) -> Optional[list[int]]:
+    """Reject a campaign that may dial on no day at all.
+
+    Shared by create and update so the two cannot drift: an empty list is a
+    campaign that can never run, and the dialer must never have to guess
+    whether that was meant.
+    """
+    if value is None:
+        return None
+    if not value:
+        raise ValueError("Choose at least one day on which calls may be made.")
+    return sorted(set(value))
+
+
 # =============================================================== voices
 class VoiceSettings(Schema):
     """An ElevenLabs voice choice, with the tuning the engine should apply.
@@ -304,12 +318,7 @@ class CampaignCreateRequest(Schema):
             raise ValueError(f"{value} is not a recognised timezone.")
         return value
 
-    @field_validator("calling_days")
-    @classmethod
-    def _at_least_one_day(cls, value: list[int]) -> list[int]:
-        if not value:
-            raise ValueError("Choose at least one day on which calls may be made.")
-        return sorted(set(value))
+    _normalise_days = field_validator("calling_days")(_at_least_one_day)
 
 
 class CampaignUpdateRequest(Schema):
@@ -332,6 +341,11 @@ class CampaignUpdateRequest(Schema):
     calling_window_end: Optional[time] = None
     calling_days: Optional[list[Annotated[int, Field(ge=1, le=7)]]] = None
     default_timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+
+    # Same rule as on create. Without it, PATCHing an empty list stored "no
+    # days", which the dialer then read as "unset" and dialled Monday to
+    # Friday — a campaign switched off in the interface that kept calling.
+    _normalise_days = field_validator("calling_days")(_at_least_one_day)
 
 
 class CampaignProgressOut(Schema):

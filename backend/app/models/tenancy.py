@@ -103,6 +103,16 @@ class TenantSettings(TimestampMixin, Base):
     #: both; see ``app.schemas.models.VoiceSettings`` for the shape.
     voice_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
 
+    # Carrier (Crazytel). Tenant-owned: the organisation's own account, so
+    # carrier billing and the carrier's per-account request quota are theirs.
+    crazytel_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    #: Carrier-side references for the registered service address and account
+    #: holder that an Australian number must be bought against. References
+    #: rather than the personal data itself: that stays at the carrier, which
+    #: is where the regulator expects it to be held.
+    crazytel_address_id: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
+    crazytel_person_id: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
+
     # Contact source
     crm_endpoint: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
     crm_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)

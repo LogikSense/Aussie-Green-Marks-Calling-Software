@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta, timezone
 from typing import Iterable, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -72,6 +72,9 @@ class SkipReason:
     NO_CALLER_ID = "No healthy caller ID is available for this destination."
     NO_CREDIT = "Not enough credit to place the call."
     NO_AGENT = "The campaign has no agent configured."
+    NO_CALLING_DAYS = (
+        "The campaign has no calling days selected, so no contact can be called."
+    )
 
 
 @dataclass
@@ -127,6 +130,26 @@ def _timezone_from_number(e164: Optional[str]) -> Optional[str]:
     return None
 
 
+#: Used only when a campaign has never had its days configured — a row
+#: migrated from the old schema, which had no such column.
+DEFAULT_CALLING_DAYS = (1, 2, 3, 4, 5)
+
+
+def calling_days(campaign: Campaign) -> list[int]:
+    """Which weekdays this campaign may dial on.
+
+    ``None`` means the days were never configured and falls back to weekdays.
+    An **empty list** means every day was deliberately switched off, and must
+    stay empty. The previous ``campaign.calling_days or [1, 2, 3, 4, 5]`` read
+    the two as the same thing, so clearing every day in the interface turned a
+    campaign that should never dial into one that dialled Monday to Friday —
+    people called on a campaign an operator had switched off.
+    """
+    if campaign.calling_days is None:
+        return list(DEFAULT_CALLING_DAYS)
+    return [int(day) for day in campaign.calling_days]
+
+
 def within_calling_window(
     campaign: Campaign, customer: Customer, *, now: Optional[datetime] = None
 ) -> bool:
@@ -135,7 +158,7 @@ def within_calling_window(
         contact_timezone(customer, campaign)
     )
 
-    allowed_days = campaign.calling_days or [1, 2, 3, 4, 5]
+    allowed_days = calling_days(campaign)
     if moment.isoweekday() not in allowed_days:
         return False
 
@@ -157,7 +180,11 @@ def next_window_opening(
     """
     zone = contact_timezone(customer, campaign)
     moment = (now or datetime.now(timezone.utc)).astimezone(zone)
-    allowed_days = campaign.calling_days or [1, 2, 3, 4, 5]
+    allowed_days = calling_days(campaign)
+    if not allowed_days:
+        # No day will ever open. Re-checked tomorrow rather than never, so the
+        # lead resumes on its own if a day is switched back on.
+        return (moment + timedelta(days=1)).astimezone(timezone.utc)
 
     for offset in range(0, 8):
         day = (moment + timedelta(days=offset)).date()
@@ -174,7 +201,12 @@ def next_window_opening(
 
 # ------------------------------------------------------------ caller-ID choice
 def select_caller_id(
-    db: Session, *, tenant_id: int, provider: Provider, destination: str
+    db: Session,
+    *,
+    tenant_id: int,
+    provider: Optional[Provider] = None,
+    destination: str,
+    bridged_only: bool = False,
 ) -> Optional[PhoneNumber]:
     """Choose which of the tenant's numbers to call from.
 
@@ -185,24 +217,31 @@ def select_caller_id(
     2. Healthier numbers first, with unscored numbers treated as mid-ranked
        rather than best: a new number is not proven good, only unproven.
     3. Least recently used, which spreads volume rather than burning one number.
+
+    ``provider`` narrows to one carrier, for engines that can only dial from
+    their own inventory. ``bridged_only`` instead selects any number the voice
+    engine has been taught to dial through a bought-in trunk, whichever carrier
+    sold it — which is what makes rotation possible on an engine that addresses
+    numbers by its own identifier.
     """
     destination_country = _country_of(destination)
 
+    conditions = [
+        PhoneNumber.tenant_id == tenant_id,
+        PhoneNumber.status == NumberStatus.ACTIVE,
+        PhoneNumber.is_spare.is_(False),
+        or_(
+            PhoneNumber.health_score.is_(None),
+            PhoneNumber.health_score >= MIN_CALLER_ID_HEALTH,
+        ),
+    ]
+    if provider is not None:
+        conditions.append(PhoneNumber.provider == provider)
+    if bridged_only:
+        conditions.append(PhoneNumber.voice_engine_number_id.isnot(None))
+
     candidates: Sequence[PhoneNumber] = (
-        db.execute(
-            select(PhoneNumber).where(
-                PhoneNumber.tenant_id == tenant_id,
-                PhoneNumber.provider == provider,
-                PhoneNumber.status == NumberStatus.ACTIVE,
-                PhoneNumber.is_spare.is_(False),
-                or_(
-                    PhoneNumber.health_score.is_(None),
-                    PhoneNumber.health_score >= MIN_CALLER_ID_HEALTH,
-                ),
-            )
-        )
-        .scalars()
-        .all()
+        db.execute(select(PhoneNumber).where(*conditions)).scalars().all()
     )
     if not candidates:
         return None
@@ -381,10 +420,19 @@ def resolve_agent(db: Session, campaign: Campaign) -> AgentSpec:
     )
 
 
-def provider_number_id(db: Session, campaign: Campaign) -> Optional[str]:
-    """Vapi addresses its own numbers by id rather than by E.164."""
+def provider_number_id(
+    db: Session, campaign: Campaign, caller_id: Optional[PhoneNumber] = None
+) -> Optional[str]:
+    """Vapi addresses numbers by its own id rather than by E.164.
+
+    The chosen caller ID wins when it carries one, so the rotation actually
+    decides what the recipient sees. The organisation-wide setting is the
+    fallback, for numbers Vapi itself owns and this platform has no row for.
+    """
     if campaign.provider is not Provider.VAPI:
         return None
+    if caller_id is not None and caller_id.voice_engine_number_id:
+        return caller_id.voice_engine_number_id
     settings_row = db.execute(
         select(TenantSettings).where(TenantSettings.tenant_id == campaign.tenant_id)
     ).scalar_one_or_none()
@@ -419,7 +467,14 @@ async def dial_lead(db: Session, *, lead: CampaignLead, campaign: Campaign) -> b
             db,
             lead,
             status=LeadStatus.PENDING,
-            reason=SkipReason.OUTSIDE_WINDOW,
+            # A campaign with no days at all is a configuration mistake, not a
+            # contact who is asleep; saying which one it is saves the operator
+            # waiting for a window that is never going to open.
+            reason=(
+                SkipReason.OUTSIDE_WINDOW
+                if calling_days(campaign)
+                else SkipReason.NO_CALLING_DAYS
+            ),
             retry_at=next_window_opening(campaign, customer),
         )
         return False
@@ -429,8 +484,23 @@ async def dial_lead(db: Session, *, lead: CampaignLead, campaign: Campaign) -> b
         release_lead(db, lead, status=LeadStatus.PENDING, reason=SkipReason.NO_AGENT)
         return False
 
-    caller_id = None
-    if campaign.provider is not Provider.VAPI:
+    # An engine that owns its numbers is asked for one of its own. An engine
+    # dialling over a bought-in trunk is asked for any number that has been
+    # bridged to it — so a Crazytel DID rotates like any other caller ID.
+    # Before this, Vapi campaigns skipped the choice entirely and always dialled
+    # from one organisation-wide number, which left the reputation engine with
+    # nothing to act on.
+    if campaign.provider is Provider.VAPI:
+        caller_id = select_caller_id(
+            db, tenant_id=campaign.tenant_id, destination=customer.phone_e164,
+            bridged_only=True,
+        )
+        # No bridged number is not a failure: the organisation may be using
+        # numbers the engine itself owns, addressed once in its settings.
+        if caller_id is None and provider_number_id(db, campaign) is None:
+            release_lead(db, lead, status=LeadStatus.PENDING, reason=SkipReason.NO_CALLER_ID)
+            return False
+    else:
         caller_id = select_caller_id(
             db,
             tenant_id=campaign.tenant_id,
@@ -471,9 +541,12 @@ async def dial_lead(db: Session, *, lead: CampaignLead, campaign: Campaign) -> b
         await call_service.place_call(
             db,
             call=call,
-            agent=AgentSpec(
-                agent_id=agent.agent_id,
-                prompt=agent.prompt,
+            # Only the context differs from what was resolved above. Rebuilding
+            # the spec by hand is how a field added to it later gets silently
+            # dropped — which is exactly what happened to the campaign's chosen
+            # voice: resolve_agent set it and this call threw it away.
+            agent=replace(
+                agent,
                 context={
                     "contact_first_name": customer.first_name,
                     "contact_last_name": customer.last_name,
@@ -481,7 +554,7 @@ async def dial_lead(db: Session, *, lead: CampaignLead, campaign: Campaign) -> b
                 },
             ),
             billing_user_id=billing_user_id,
-            from_number_id_override=provider_number_id(db, campaign),
+            from_number_id_override=provider_number_id(db, campaign, caller_id),
             caller_name=customer.full_name or None,
         )
     except PaymentRequiredError as exc:

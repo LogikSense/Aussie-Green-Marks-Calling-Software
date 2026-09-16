@@ -58,7 +58,7 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         crm_api_key_masked=mask_secret(decrypt_secret(row.crm_api_key)),
         chatwoot_access_token_masked=mask_secret(decrypt_secret(row.chatwoot_access_token)),
         available_voice_providers=configured_voice_providers(scope.db, scope.tenant_id),
-        available_number_providers=configured_number_providers(),
+        available_number_providers=configured_number_providers(scope.db, scope.tenant_id),
         webhooks_reachable=app_settings.public_base_url.startswith("https://"),
     )
 

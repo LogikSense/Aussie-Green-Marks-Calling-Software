@@ -6,10 +6,16 @@ read credentials themselves.
 
 Credential ownership differs by provider and that difference is meaningful:
 
-* **Vapi** is tenant-owned. The organisation supplies its own API key, so a
-  missing or rejected key is reported as their configuration to fix.
+* **Vapi and Crazytel** are tenant-owned. The organisation supplies its own API
+  key, so a missing or rejected key is reported as their configuration to fix —
+  and Crazytel's 60-request-a-minute quota is spent per organisation rather than
+  shared across the whole platform.
 * **Twilio, SignalWire, Telnyx** are platform-owned carrier accounts. Numbers
   bought through them are allocated to tenants, so a failure is ours.
+
+Because ownership now differs *within* the number providers as well as between
+capabilities, :func:`get_number_provider` takes a tenant the way
+:func:`get_voice_provider` always has. No call site decides whose key to use.
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ from app.core.security import decrypt_secret
 from app.models.enums import Provider
 from app.models.tenancy import TenantSettings
 from app.providers.base import NumberProvider, ProviderCredentials, VoiceProvider
+from app.providers.crazytel import CrazytelProvider
 from app.providers.signalwire import SignalWireProvider
 from app.providers.telnyx import TelnyxProvider
 from app.providers.twilio import TwilioProvider
@@ -40,8 +47,17 @@ VOICE_ENGINES = {
     Provider.SIGNALWIRE: SignalWireProvider,
 }
 VOICE_PROVIDERS = tuple(VOICE_ENGINES)
-#: Providers that can supply phone numbers.
-NUMBER_PROVIDERS = (Provider.TWILIO, Provider.SIGNALWIRE, Provider.TELNYX)
+#: Providers that can supply phone numbers, and the adapter each is served by.
+NUMBER_ENGINES = {
+    Provider.TWILIO: TwilioProvider,
+    Provider.SIGNALWIRE: SignalWireProvider,
+    Provider.TELNYX: TelnyxProvider,
+    Provider.CRAZYTEL: CrazytelProvider,
+}
+NUMBER_PROVIDERS = tuple(NUMBER_ENGINES)
+
+#: Carriers whose credentials belong to the organisation rather than to us.
+TENANT_OWNED = (Provider.VAPI, Provider.CRAZYTEL)
 
 
 def platform_credentials(provider: Provider) -> ProviderCredentials:
@@ -63,14 +79,22 @@ def platform_credentials(provider: Provider) -> ProviderCredentials:
     )
 
 
+#: Where each tenant-owned provider's key is stored.
+_TENANT_KEY_FIELD = {
+    Provider.VAPI: "vapi_api_key",
+    Provider.CRAZYTEL: "crazytel_api_key",
+}
+
+
 def tenant_credentials(db: Session, tenant_id: int, provider: Provider) -> ProviderCredentials:
-    if provider is not Provider.VAPI:
+    field = _TENANT_KEY_FIELD.get(provider)
+    if field is None:
         return platform_credentials(provider)
 
     row = (
         db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
     )
-    api_key = decrypt_secret(row.vapi_api_key) if row else ""
+    api_key = decrypt_secret(getattr(row, field)) if row else ""
     return ProviderCredentials(api_key=api_key or None, tenant_owned=True)
 
 
@@ -102,17 +126,26 @@ def voice_engine_supports_custom_voices(provider: Provider) -> bool:
     return bool(engine.supports_custom_voices)
 
 
-def get_number_provider(provider: Provider) -> NumberProvider:
-    """A provider that can manage phone-number inventory."""
-    if provider is Provider.TWILIO:
-        return TwilioProvider(platform_credentials(Provider.TWILIO))
-    if provider is Provider.SIGNALWIRE:
-        return SignalWireProvider(platform_credentials(Provider.SIGNALWIRE))
-    if provider is Provider.TELNYX:
-        return TelnyxProvider(platform_credentials(Provider.TELNYX))
-    raise ProviderNotConfiguredError(
-        f"{provider.value} does not supply phone numbers.", provider=provider.value
-    )
+def get_number_provider(
+    db: Session, tenant_id: int, provider: Provider
+) -> NumberProvider:
+    """A provider that can manage phone-number inventory for this tenant."""
+    engine = NUMBER_ENGINES.get(provider)
+    if engine is None:
+        raise ProviderNotConfiguredError(
+            f"{provider.value} does not supply phone numbers.", provider=provider.value
+        )
+    return engine(tenant_credentials(db, tenant_id, provider))
+
+
+def number_engine(provider: Provider) -> type:
+    """The adapter class, for capability questions that need no credentials."""
+    engine = NUMBER_ENGINES.get(provider)
+    if engine is None:
+        raise ProviderNotConfiguredError(
+            f"{provider.value} does not supply phone numbers.", provider=provider.value
+        )
+    return engine
 
 
 def get_twilio() -> TwilioProvider:
@@ -125,11 +158,12 @@ def get_twilio() -> TwilioProvider:
     return TwilioProvider(platform_credentials(Provider.TWILIO))
 
 
-def configured_number_providers() -> list[Provider]:
-    """Which number providers this deployment can actually use.
+def configured_number_providers(db: Session, tenant_id: int) -> list[Provider]:
+    """Which number providers this organisation can actually use.
 
     Drives the provider tabs in the UI, so an operator is not offered a tab
-    that will only ever return a configuration error.
+    that will only ever return a configuration error. Tenant-owned carriers
+    appear only once that organisation has entered a key.
     """
     available = []
     if settings.twilio_rest_configured:
@@ -138,6 +172,8 @@ def configured_number_providers() -> list[Provider]:
         available.append(Provider.SIGNALWIRE)
     if settings.telnyx_configured:
         available.append(Provider.TELNYX)
+    if tenant_credentials(db, tenant_id, Provider.CRAZYTEL).api_key:
+        available.append(Provider.CRAZYTEL)
     return available
 
 

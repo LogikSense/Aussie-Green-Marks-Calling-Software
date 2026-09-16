@@ -32,6 +32,7 @@ from app.models.enums import (
 )
 from app.models.telephony import (
     CallTransferLog,
+    CarrierTrunk,
     NumberReputationEvent,
     PhoneNumber,
     Queue,
@@ -58,6 +59,7 @@ __all__ = [
     "CampaignLead",
     "Call",
     # telephony
+    "CarrierTrunk",
     "PhoneNumber",
     "NumberReputationEvent",
     "Queue",

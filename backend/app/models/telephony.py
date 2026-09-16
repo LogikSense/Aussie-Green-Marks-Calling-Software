@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -66,6 +67,20 @@ class PhoneNumber(TimestampMixin, Base):
     region: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     country: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
     capabilities: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+
+    #: The trunk this number dials out over, where the carrier supplies
+    #: transport separately from the number (Crazytel). Null for carriers that
+    #: place calls themselves.
+    trunk_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("carrier_trunks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    #: The voice engine's own identifier for this number — Vapi's
+    #: ``phoneNumberId``. Held per number rather than once per organisation so
+    #: caller-ID rotation can actually choose between numbers on engines that
+    #: address them by id.
+    voice_engine_number_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
 
     assigned_to_user_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -127,6 +142,61 @@ class PhoneNumber(TimestampMixin, Base):
 
     tenant: Mapped[Tenant] = relationship()
     assigned_to: Mapped[Optional[User]] = relationship(foreign_keys=[assigned_to_user_id])
+
+
+class CarrierTrunk(TimestampMixin, Base):
+    """A SIP trunk at a carrier, and its registration with a voice engine.
+
+    Its own table rather than columns on :class:`PhoneNumber` because the
+    relationship is genuinely one-to-many: one trunk carries every number an
+    organisation dials out on, and the voice engine holds one credential for
+    it. Putting the secret on each number would store the same secret many
+    times and create a trunk per DID where one is needed.
+
+    ``secret`` is the only copy. Carriers accept a trunk password on create and
+    never return it, so if this row is lost the trunk cannot be re-registered
+    with a voice engine and has to be recreated at the carrier.
+    """
+
+    __tablename__ = "carrier_trunks"
+    __table_args__ = (
+        UniqueConstraint("provider", "trunk_id", name="uq_carrier_trunks_provider_trunk_id"),
+        Index("ix_carrier_trunks_tenant_id_provider", "tenant_id", "provider"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    #: The carrier the trunk lives at.
+    provider: Mapped[Provider] = mapped_column(
+        enum_column(Provider, length=32), nullable=False
+    )
+
+    #: Carrier-side identifiers.
+    trunk_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: SIP host the voice engine registers against.
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Encrypted; see ``app.core.security``. Never returned by the API.
+    secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    caller_id_number: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+
+    #: Which engine this trunk has been registered with, and the credential it
+    #: was given there. Null until the bridge has been built, which is what
+    #: makes a number on this trunk actually dialable.
+    voice_engine: Mapped[Optional[Provider]] = mapped_column(
+        enum_column(Provider, length=32), nullable=True
+    )
+    voice_engine_credential_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
+
+    tenant: Mapped[Tenant] = relationship()
 
 
 class NumberReputationEvent(Base):

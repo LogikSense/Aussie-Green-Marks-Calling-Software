@@ -67,7 +67,7 @@ def list_providers() -> list[Provider]:
     The UI renders a tab per provider from this, so an operator is never shown
     a tab that can only return a configuration error.
     """
-    return configured_number_providers()
+    return configured_number_providers(scope.db, scope.tenant_id)
 
 
 @router.get("", response_model=Page[NumberOut])

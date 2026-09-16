@@ -22,6 +22,7 @@ from app.core.errors import ProviderError, ProviderNotConfiguredError
 from app.core.phone import normalise_phone
 from app.models.enums import Attestation, CallStatus, Provider
 from app.providers.base import (
+    NumberSearch,
     AttestationInfo,
     AvailableNumber,
     CallSnapshot,
@@ -69,6 +70,10 @@ def normalise_space_host(raw: str) -> str:
 class SignalWireProvider:
     name = Provider.SIGNALWIRE
     uses_owned_caller_id = True
+    #: Area code is the only inventory dimension this carrier exposes.
+    search_filters = ("country", "area_code")
+    #: No emergency-services registration is demanded before purchase.
+    requires_registration = False
     #: SignalWire renders ElevenLabs speech from its own catalogue of stock
     #: voices. A voice id from the organisation's own ElevenLabs account —
     #: a clone, or a designed voice — does not resolve on the platform, so the
@@ -224,13 +229,11 @@ class SignalWireProvider:
         return self._snapshot(call)
 
     # --------------------------------------------------------------- numbers
-    async def search_numbers(
-        self, *, country: str, area_code: Optional[str] = None, limit: int = 20
-    ) -> list[AvailableNumber]:
-        iso = (country or "US").strip().upper()
-        params: dict[str, Any] = {"PageSize": min(limit, 50)}
-        if area_code:
-            params["AreaCode"] = area_code.strip()
+    async def search_numbers(self, query: NumberSearch) -> list[AvailableNumber]:
+        iso = (query.country or "US").strip().upper()
+        params: dict[str, Any] = {"PageSize": min(query.limit, 50)}
+        if query.area_code:
+            params["AreaCode"] = query.area_code.strip()
 
         payload = await self._laml("GET", f"/AvailablePhoneNumbers/{iso}/Local.json", params=params)
         results: list[AvailableNumber] = []

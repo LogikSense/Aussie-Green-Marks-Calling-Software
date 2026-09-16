@@ -138,14 +138,70 @@ async def test_a_lead_outside_the_window_is_rescheduled_not_dialled(db, setup):
     db.add(lead)
     db.flush()
 
-    # Force the window shut regardless of when the suite runs.
-    campaign.calling_days = []
+    # Force the window shut regardless of when the suite runs. A one-minute
+    # window on a day that is never allowed is shut at every instant; the
+    # previous `calling_days = []` did *not* shut it — see the test below.
+    campaign.calling_days = [_tomorrow_weekday()]
+    campaign.calling_window_start = time(3, 0)
+    campaign.calling_window_end = time(3, 1)
     db.flush()
 
     assert await dialer.dial_lead(db, lead=lead, campaign=campaign) is False
     assert lead.status is LeadStatus.PENDING
     assert lead.next_attempt_at is not None
     assert "calling hours" in lead.status_reason
+
+
+def _tomorrow_weekday() -> int:
+    """A weekday that is never today in the contact's own zone."""
+    from datetime import datetime, timezone as _tz
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(_tz.utc).astimezone(ZoneInfo("Australia/Sydney")).isoweekday()
+    return today % 7 + 1
+
+
+@pytest.mark.asyncio
+async def test_a_campaign_with_no_calling_days_calls_nobody(db, setup):
+    """Clearing every day switched the campaign *on* for Monday to Friday.
+
+    ``campaign.calling_days or [1, 2, 3, 4, 5]`` read "no days" and "never
+    configured" as the same thing, so a campaign an operator had switched off
+    in the interface kept calling people — an outbound dialer ringing outside
+    the hours it was told to keep.
+    """
+    tenant, _, campaign = setup
+    contact = _contact(db, tenant, tz="Australia/Sydney")
+    lead = CampaignLead(
+        tenant_id=tenant.id, campaign_id=campaign.id, customer_id=contact.id
+    )
+    db.add(lead)
+
+    campaign.calling_days = []
+    # Wide open in every other respect, so only the day list can stop it.
+    campaign.calling_window_start = time(0, 0)
+    campaign.calling_window_end = time(23, 59)
+    db.flush()
+
+    assert dialer.within_calling_window(campaign, contact) is False
+    assert await dialer.dial_lead(db, lead=lead, campaign=campaign) is False
+    assert lead.status is LeadStatus.PENDING
+    assert "no calling days" in lead.status_reason
+    # Re-checked tomorrow rather than never, so switching a day back on resumes.
+    assert lead.next_attempt_at is not None
+
+
+def test_days_never_configured_still_fall_back_to_weekdays(db, setup):
+    """Null is not the same as empty: rows migrated from the old schema had no
+    such column, and must keep the sensible default."""
+    tenant, _, campaign = setup
+    contact = _contact(db, tenant, tz="Australia/Sydney")
+
+    campaign.calling_days = None
+    assert dialer.calling_days(campaign) == list(dialer.DEFAULT_CALLING_DAYS)
+
+    campaign.calling_days = []
+    assert dialer.calling_days(campaign) == []
 
 
 # ============================================================ suppression (DNC)
