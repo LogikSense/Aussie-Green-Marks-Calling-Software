@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, status
@@ -20,7 +21,12 @@ from app.providers.outcomes import describe
 from app.providers.registry import configured_voice_providers
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import CallDetailOut, CallOut, ManualCallRequest
-from app.services import calls as call_service, contacts as contact_service, dialer
+from app.services import (
+    calls as call_service,
+    contacts as contact_service,
+    dialer,
+    voices as voice_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +174,7 @@ async def manual_dial(data: ManualCallRequest, scope: Scope) -> CallDetailOut:
     if dialer.is_suppressed(scope.db, tenant_id=scope.tenant_id, phone_e164=destination):
         raise ConflictError("That number is on your do-not-call list.")
 
-    agent = _resolve_agent(data, settings_row)
+    agent = _resolve_agent(scope, data, settings_row)
     if not agent.agent_id and not agent.prompt:
         raise ValidationError(
             "No agent is configured. Set an assistant or an agent prompt under Settings."
@@ -206,10 +212,10 @@ async def manual_dial(data: ManualCallRequest, scope: Scope) -> CallDetailOut:
     await call_service.place_call(
         scope.db,
         call=call,
-        agent=AgentSpec(
-            agent_id=agent.agent_id,
-            prompt=agent.prompt,
-            context={"contact_name": caller_name} if caller_name else {},
+        # Only the context differs from what was resolved above; rebuilding the
+        # spec by hand is how a field added to it later gets silently dropped.
+        agent=replace(
+            agent, context={"contact_name": caller_name} if caller_name else {}
         ),
         billing_user_id=scope.user_id,
         from_number_id_override=(
@@ -241,11 +247,17 @@ def _default_provider(scope: Scope, settings_row: Optional[TenantSettings]) -> P
 
 
 def _resolve_agent(
-    data: ManualCallRequest, settings_row: Optional[TenantSettings]
+    scope: Scope, data: ManualCallRequest, settings_row: Optional[TenantSettings]
 ) -> AgentSpec:
     prompt = (data.agent_prompt or "").strip()
     agent_id = (data.voice_agent_id or "").strip()
     if settings_row is not None:
         prompt = prompt or (settings_row.ai_agent_prompt or "").strip()
         agent_id = agent_id or (settings_row.vapi_assistant_id or "").strip()
-    return AgentSpec(agent_id=agent_id or None, prompt=prompt or None)
+    return AgentSpec(
+        agent_id=agent_id or None,
+        prompt=prompt or None,
+        # A manual call belongs to no campaign, so the organisation default is
+        # the only voice there is to fall back to.
+        voice=voice_service.resolve_for_tenant(scope.db, scope.tenant_id),
+    )

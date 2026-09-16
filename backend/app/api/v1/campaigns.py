@@ -29,13 +29,31 @@ from app.schemas.models import (
     CampaignProgressOut,
     CampaignUpdateRequest,
     LeadOut,
+    VoiceSettings,
 )
-from app.services import stats as stats_service
+from app.services import stats as stats_service, voices as voice_service
 from app.workers import dialer as dialer_worker
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
+
+
+async def _checked_voice(
+    scope: Scope, provider: Provider, choice: Optional[VoiceSettings]
+) -> Optional[dict]:
+    """Confirm a voice exists and this engine can speak it, before it is stored.
+
+    Checked here rather than at dial time because the alternative is a campaign
+    that saves cleanly, starts, and then fails on every lead with a provider
+    error the operator cannot act on.
+    """
+    if choice is None:
+        return None
+    await voice_service.validate(
+        scope.db, scope.tenant_id, provider=provider, choice=choice
+    )
+    return choice.model_dump(exclude_none=True)
 
 
 def _with_progress(scope: Scope, campaign: Campaign) -> CampaignOut:
@@ -80,7 +98,9 @@ def get_campaign(campaign_id: int, scope: Scope) -> CampaignOut:
 
 
 @router.post("", response_model=CampaignOut, status_code=status.HTTP_201_CREATED)
-def create_campaign(data: CampaignCreateRequest, scope: SupervisorScope) -> CampaignOut:
+async def create_campaign(
+    data: CampaignCreateRequest, scope: SupervisorScope
+) -> CampaignOut:
     """Create a campaign as a draft.
 
     It does not dial until it is started, so building one is never a
@@ -99,6 +119,8 @@ def create_campaign(data: CampaignCreateRequest, scope: SupervisorScope) -> Camp
     if existing is not None:
         raise ConflictError("A campaign with that name already exists.")
 
+    voice = await _checked_voice(scope, data.provider, data.voice_settings)
+
     campaign = Campaign(
         name=data.name.strip(),
         description=data.description,
@@ -115,6 +137,7 @@ def create_campaign(data: CampaignCreateRequest, scope: SupervisorScope) -> Camp
         calling_window_end=data.calling_window_end,
         calling_days=data.calling_days,
         default_timezone=data.default_timezone,
+        voice_settings=voice,
     )
     scope.add(campaign)
     scope.commit()
@@ -122,11 +145,20 @@ def create_campaign(data: CampaignCreateRequest, scope: SupervisorScope) -> Camp
 
 
 @router.patch("/{campaign_id}", response_model=CampaignOut)
-def update_campaign(
+async def update_campaign(
     campaign_id: int, data: CampaignUpdateRequest, scope: SupervisorScope
 ) -> CampaignOut:
     campaign = scope.get(Campaign, campaign_id, label="Campaign")
     payload = data.model_dump(exclude_unset=True)
+
+    # Sent explicitly as null, this clears the campaign's own choice and falls
+    # the campaign back to the organisation default — distinct from omitting
+    # the field, which leaves the current choice alone.
+    if "voice_settings" in payload:
+        payload["voice_settings"] = await _checked_voice(
+            scope, campaign.provider, data.voice_settings
+        )
+        campaign.voice_settings = payload.pop("voice_settings")
 
     # Reassigning who a campaign bills is an administrator's decision, and the
     # new owner must belong to this organisation.

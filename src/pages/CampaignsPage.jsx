@@ -5,6 +5,7 @@ import { campaigns as campaignsApi, settings as settingsApi } from '../api/endpo
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import { LeadProgressBar } from '../components/charts';
+import VoicePicker from '../components/voice/VoicePicker';
 import {
   Badge,
   Button,
@@ -29,6 +30,7 @@ import {
   LEAD_STATUS_LABELS,
   LEAD_STATUS_TONES,
   OUTCOME_LABELS,
+  PROVIDER_LABELS,
   formatDateTime,
   formatNumber,
   formatPercent,
@@ -138,7 +140,7 @@ function CampaignCard({ campaign }) {
             <Badge tone={CAMPAIGN_STATUS_TONES[campaign.status]}>
               {labelFor(CAMPAIGN_STATUS_LABELS, campaign.status)}
             </Badge>
-            <Badge>{campaign.provider}</Badge>
+            <Badge>{labelFor(PROVIDER_LABELS, campaign.provider)}</Badge>
           </div>
           {campaign.description && (
             <p className="mt-1 text-sm text-muted-foreground">{campaign.description}</p>
@@ -261,7 +263,7 @@ export function CampaignDetailPage() {
         <Badge tone={CAMPAIGN_STATUS_TONES[data.status]}>
           {labelFor(CAMPAIGN_STATUS_LABELS, data.status)}
         </Badge>
-        <Badge>{data.provider}</Badge>
+        <Badge>{labelFor(PROVIDER_LABELS, data.provider)}</Badge>
         <span className="text-xs text-muted-foreground">
           Calls {data.calling_window_start?.slice(0, 5)}–{data.calling_window_end?.slice(0, 5)} in
           each contact&rsquo;s own timezone, on{' '}
@@ -284,6 +286,10 @@ export function CampaignDetailPage() {
         <Card className="p-5">
           <LeadProgressBar leadsByStatus={progress.leads_by_status} total={progress.total_leads} />
         </Card>
+      )}
+
+      {hasRole('supervisor') && (
+        <CampaignVoiceCard campaign={data} onSaved={campaign.refetch} />
       )}
 
       <Card>
@@ -416,6 +422,52 @@ export function CampaignDetailPage() {
  * dialer refuses rather than guessing who to charge. Campaigns carried over
  * from the old schema have none, because it had no such column.
  */
+function CampaignVoiceCard({ campaign, onSaved }) {
+  // Held locally while it is being edited, so moving a slider does not save on
+  // every frame; the campaign's stored value is what it resets to.
+  const [draft, setDraft] = useState(campaign.voice_settings || null);
+  const stored = campaign.voice_settings || null;
+  const changed = JSON.stringify(draft) !== JSON.stringify(stored);
+
+  const save = useMutation(
+    () => campaignsApi.update(campaign.id, { voice_settings: draft?.voice_id ? draft : null }),
+    { onSuccess: onSaved },
+  );
+
+  return (
+    <Card>
+      <CardHeader
+        title="Voice"
+        description={
+          stored
+            ? 'How this campaign sounds. Changes apply to calls placed from now on.'
+            : "This campaign speaks with your organisation's default voice."
+        }
+        actions={
+          changed && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDraft(stored)}>
+                Reset
+              </Button>
+              <Button
+                size="sm"
+                isPending={save.isPending}
+                onClick={() => save.mutate().catch(() => {})}
+              >
+                Save voice
+              </Button>
+            </>
+          )
+        }
+      />
+      <div className="space-y-4 p-5">
+        <ErrorState error={save.error} />
+        <VoicePicker provider={campaign.provider} value={draft} onChange={setDraft} />
+      </div>
+    </Card>
+  );
+}
+
 function ClaimOwnershipNotice({ campaign, onClaimed }) {
   const { user, hasRole } = useAuth();
   const claim = useMutation(
@@ -526,6 +578,7 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
     provider: '',
     agent_prompt: '',
     voice_agent_id: '',
+    voice_settings: null,
     max_concurrent_calls: 5,
     calls_per_minute: 20,
     max_attempts: 3,
@@ -548,6 +601,9 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
         description: form.description || undefined,
         agent_prompt: form.agent_prompt || undefined,
         voice_agent_id: form.voice_agent_id || undefined,
+        // Omitted rather than sent as null, so a campaign with no voice of its
+        // own inherits the organisation's default.
+        voice_settings: form.voice_settings?.voice_id ? form.voice_settings : undefined,
       }),
     {
       onSuccess: (campaign) => {
@@ -651,6 +707,17 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
             />
           </Field>
         )}
+
+        <Field
+          label="Voice"
+          hint="How the agent sounds. Leave unset to use your organisation's default voice."
+        >
+          <VoicePicker
+            provider={provider}
+            value={form.voice_settings}
+            onChange={(voice) => setForm({ ...form, voice_settings: voice })}
+          />
+        </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Calls from" hint="In each contact's own timezone.">

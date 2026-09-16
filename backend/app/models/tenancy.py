@@ -94,6 +94,15 @@ class TenantSettings(TimestampMixin, Base):
     vapi_assistant_id: Mapped[str] = mapped_column(String(255), default="", server_default="", nullable=False)
     vapi_phone_number_id: Mapped[str] = mapped_column(String(255), default="", server_default="", nullable=False)
 
+    # Voice (ElevenLabs). The key is needed only to browse and use the
+    # organisation's *own* voices; stock voices resolve without one. Speech is
+    # rendered and billed by the voice engine, not by this platform.
+    elevenlabs_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    #: Organisation-wide default, used by any campaign that does not choose its
+    #: own. Same shape as ``Campaign.voice_settings`` so one resolver serves
+    #: both; see ``app.schemas.models.VoiceSettings`` for the shape.
+    voice_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+
     # Contact source
     crm_endpoint: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
     crm_api_key: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)

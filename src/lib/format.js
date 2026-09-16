@@ -250,6 +250,14 @@ export const CHANNEL_LABELS = {
   other: 'Other channel',
 };
 
+/** Vendors are proper nouns; the API sends their slugs. */
+export const PROVIDER_LABELS = {
+  vapi: 'Vapi',
+  signalwire: 'SignalWire',
+  twilio: 'Twilio',
+  telnyx: 'Telnyx',
+};
+
 export function labelFor(map, value, fallback = EM_DASH) {
   if (!value) return fallback;
   return map[value] || String(value).replace(/_/g, ' ');

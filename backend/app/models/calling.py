@@ -79,6 +79,13 @@ class Campaign(TimestampMixin, Base):
     voice_agent_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     #: Per-campaign instruction override; falls back to the tenant prompt.
     agent_prompt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    #: How the agent sounds: an ElevenLabs voice and its tuning. Null falls
+    #: back to the organisation default, and then to whatever the engine is
+    #: already set to. Held as one document rather than seven columns because
+    #: it is configuration passed through to the engine verbatim — never
+    #: filtered, sorted or joined on. The shape is defined and validated once,
+    #: by ``app.schemas.models.VoiceSettings``.
+    voice_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
 
     # --- pacing and retry policy -------------------------------------------
     max_concurrent_calls: Mapped[int] = mapped_column(

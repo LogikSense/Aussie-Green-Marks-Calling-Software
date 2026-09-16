@@ -20,11 +20,18 @@ rejected before it is escaped rather than merely neutralised.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
 from xml.etree import ElementTree as ET
 
 from app.core.errors import ValidationError
 from app.core.phone import normalise_phone
+
+if TYPE_CHECKING:  # pragma: no cover - import only for the annotation
+    from app.providers.base import VoiceSpec
+
+#: Used when a voice is chosen but no language is. SWML requires a language
+#: alongside a voice; every ElevenLabs multilingual model speaks this one.
+DEFAULT_LANGUAGE_TAG = "en-US"
 
 #: Client identities are our own opaque handles, not user-controlled strings.
 _CLIENT_IDENTITY = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
@@ -32,6 +39,13 @@ _CLIENT_IDENTITY = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
 _RESOURCE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 #: Provider call identifiers.
 _CALL_SID = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+#: ElevenLabs voice and model identifiers. SWML composes these into a single
+#: ``engine.voice:model`` string, so a value containing "." or ":" would split
+#: into a different engine or model than the one chosen. Rejected, not escaped:
+#: there is no legitimate identifier with those characters in it.
+_TTS_IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+#: Language tags, in the shape SWML's ``code`` field takes.
+_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 
 
 # ------------------------------------------------------------------ validators
@@ -53,6 +67,13 @@ def resource_name(value: Optional[str], *, field: str = "name") -> str:
     candidate = (value or "").strip()
     if not _RESOURCE_NAME.match(candidate):
         raise ValidationError(f"The {field} may only contain letters, numbers, - and _.")
+    return candidate
+
+
+def tts_identifier(value: Optional[str], *, field: str = "voice") -> str:
+    candidate = (value or "").strip()
+    if not _TTS_IDENTIFIER.match(candidate):
+        raise ValidationError(f"That {field} identifier is not valid.")
     return candidate
 
 
@@ -201,6 +222,7 @@ def swml_ai_agent(
     post_prompt_url: Optional[str] = None,
     post_prompt_text: Optional[str] = None,
     context: Optional[Mapping[str, Any]] = None,
+    voice: Optional["VoiceSpec"] = None,
 ) -> dict:
     """SWML document running SignalWire's native AI agent.
 
@@ -222,6 +244,8 @@ def swml_ai_agent(
     }
     if post_prompt_url:
         ai["post_prompt_url"] = _https_url(post_prompt_url)
+    if (language := swml_language(voice)) is not None:
+        ai["languages"] = [language]
 
     steps: list[dict[str, Any]] = []
     if context:
@@ -231,6 +255,28 @@ def swml_ai_agent(
     steps.append({"ai": ai})
 
     return {"version": "1.0.0", "sections": {"main": steps}}
+
+
+def swml_language(voice: Optional["VoiceSpec"]) -> Optional[dict]:
+    """One ``ai.languages`` entry for a chosen voice, or None for the default.
+
+    SWML takes the engine, voice and model as a single ``engine.voice:model``
+    string and requires a language alongside it. ``name`` is a display label
+    only, so the tag itself is used rather than inventing a language name the
+    caller never supplied.
+    """
+    if voice is None or not voice.voice_id:
+        return None
+
+    voice_id = tts_identifier(voice.voice_id, field="voice")
+    spoken = f"elevenlabs.{voice_id}"
+    if voice.model:
+        spoken = f"{spoken}:{tts_identifier(voice.model, field='voice model')}"
+
+    tag = (voice.language or "").strip() or DEFAULT_LANGUAGE_TAG
+    if not _LANGUAGE_TAG.match(tag):
+        raise ValidationError(f"{tag} is not a valid language tag.")
+    return {"name": tag, "code": tag, "voice": spoken}
 
 
 def swml_message(text: str) -> dict:

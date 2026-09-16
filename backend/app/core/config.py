@@ -7,6 +7,7 @@ Nothing reads ``os.getenv`` outside this module.
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -34,9 +35,18 @@ def _split_csv(value: object) -> list[str]:
     return [part.strip() for part in text.split(",") if part.strip()]
 
 
+#: Which dotenv file to load, if any. Defaults to ``backend/.env``; set
+#: ``ENV_FILE`` to another path to read a mounted secrets file instead, or to
+#: an empty string to read none at all. The test suite sets it empty, without
+#: which the suite's behaviour depends on whichever credentials a developer
+#: happens to have configured locally — six campaign tests passed here and
+#: failed on a clean checkout for exactly that reason.
+_ENV_FILE = os.getenv("ENV_FILE", str(BACKEND_DIR / ".env")) or None
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=BACKEND_DIR / ".env",
+        env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -97,6 +107,13 @@ class Settings(BaseSettings):
     signalwire_api_token: SecretStr = SecretStr("")
     signalwire_signing_key: SecretStr = SecretStr("")
     signalwire_webhook_secret: SecretStr = SecretStr("")
+
+    # ------------------------------------------------------------------ voice
+    #: Optional platform-level ElevenLabs key, used only to *browse* the stock
+    #: voice catalogue for organisations that have not connected one of their
+    #: own. Speech itself is rendered and billed by the voice engine, never
+    #: here. An organisation needs its own key only to use its own voices.
+    elevenlabs_api_key: SecretStr = SecretStr("")
 
     # ----------------------------------------------------------------- email
     smtp_host: str = ""
@@ -202,6 +219,10 @@ class Settings(BaseSettings):
     @property
     def telnyx_configured(self) -> bool:
         return bool(self.telnyx_api_key.get_secret_value())
+
+    @property
+    def elevenlabs_configured(self) -> bool:
+        return bool(self.elevenlabs_api_key.get_secret_value())
 
     @property
     def email_configured(self) -> bool:
