@@ -43,8 +43,8 @@ from app.providers.base import (
     NumberSearch,
     PurchasedNumber,
 )
-from app.providers.registry import get_number_provider
-from app.services import reputation
+from app.providers.registry import get_number_provider, number_engine
+from app.services import carriers as carrier_service, reputation
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +212,15 @@ async def sync_inventory(db: Session, *, tenant_id: int, provider: Provider) -> 
 async def release(
     db: Session, *, number: PhoneNumber, actor_user_id: Optional[int] = None
 ) -> None:
-    """Give a number back to the carrier and mark it released."""
+    """Give a number back to the carrier and mark it released.
+
+    The voice engine is detached first, so it is not left holding a number that
+    no longer exists — a stale registration there would be selected as a caller
+    ID and fail on every call.
+    """
+    if number.voice_engine_number_id:
+        await carrier_service.unbridge_number(db, number=number)
+
     if number.provider_sid:
         await get_number_provider(
             db, number.tenant_id, number.provider
@@ -417,15 +425,28 @@ async def _provision_replacement(db: Session, number: PhoneNumber) -> PhoneNumbe
         )
 
     bought = await provider.purchase_number(
-        available[0].phone_number, voice_url=inbound_voice_url()
+        available[0].phone_number,
+        voice_url=inbound_voice_url(),
+        # A rotation buys a real number from the same carrier as the one it is
+        # retiring, so it faces the same registration requirement. Without this
+        # the replacement is refused and the campaign loses its caller ID at the
+        # moment reputation says it most needs a new one.
+        registration=carrier_service.require_registration(
+            db, number.tenant_id, number.provider
+        ),
     )
-    return _record_purchase(
+    replacement = _record_purchase(
         db,
         tenant_id=number.tenant_id,
         provider=number.provider,
         bought=bought,
         assigned_to_user_id=None,
     )
+    # And it has to be dialable, or the rotation has swapped a poor caller ID
+    # for one that cannot place a call at all.
+    if number_engine(number.provider).requires_bridge:
+        await carrier_service.bridge_number(db, number=replacement)
+    return replacement
 
 
 def report_complaint(

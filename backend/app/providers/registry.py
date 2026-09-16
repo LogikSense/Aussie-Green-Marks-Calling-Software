@@ -95,7 +95,9 @@ def tenant_credentials(db: Session, tenant_id: int, provider: Provider) -> Provi
         db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
     )
     api_key = decrypt_secret(getattr(row, field)) if row else ""
-    return ProviderCredentials(api_key=api_key or None, tenant_owned=True)
+    return ProviderCredentials(
+        api_key=api_key or None, tenant_owned=True, tenant_id=tenant_id
+    )
 
 
 def get_voice_provider(db: Session, tenant_id: int, provider: Provider) -> VoiceProvider:

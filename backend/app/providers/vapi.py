@@ -270,8 +270,13 @@ class VapiProvider:
             )
         return str(number_id)
 
-    async def release_number(self, number_id: str) -> bool:
-        """Detach a number from Vapi. The number itself stays at the carrier."""
+    async def unregister_number(self, number_id: str) -> bool:
+        """Detach a number from Vapi. The number itself stays at the carrier.
+
+        Deliberately not called ``release_number``: that name belongs to the
+        NumberProvider contract and means "give the number back to the
+        carrier". This only undoes the registration.
+        """
         try:
             await self._request("DELETE", f"/phone-number/{number_id}")
             return True

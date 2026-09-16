@@ -247,6 +247,11 @@ class ProviderCredentials:
     project_id: Optional[str] = None
     space_url: Optional[str] = None
     tenant_owned: bool = False
+    #: Whose account this is. Set for tenant-owned credentials so an adapter
+    #: can hold itself to a carrier's *per-account* request quota — a ceiling
+    #: that is a fact about the carrier's API, not a policy of this platform,
+    #: and so is enforced where it cannot be bypassed.
+    tenant_id: Optional[int] = None
 
     @property
     def is_present(self) -> bool:
@@ -290,6 +295,12 @@ class NumberProvider(Protocol):
     #: interface renders these and only these, so an operator is never given a
     #: filter the carrier will drop on the floor.
     search_filters: tuple[str, ...]
+    #: True when the carrier supplies transport but places no calls itself, so
+    #: a number of theirs is inert until a voice engine has been registered
+    #: against their SIP trunk. Separate from ``requires_registration``: the two
+    #: coincide for Crazytel but are different facts, and a carrier could
+    #: demand a registered address while still placing its own calls.
+    requires_bridge: bool
     #: True when buying a number requires a registered service address and
     #: account holder first. Australian carriers do — the address is what
     #: emergency services are given — and a purchase attempted without one is

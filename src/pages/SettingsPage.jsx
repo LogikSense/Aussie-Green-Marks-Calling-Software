@@ -8,6 +8,7 @@ import {
 } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
+import CarrierRegistration from '../components/carrier/CarrierRegistration';
 import VoicePicker from '../components/voice/VoicePicker';
 import {
   Badge,
@@ -200,6 +201,36 @@ export default function SettingsPage() {
           </div>
 
           {canEdit && <TestConnectionButton label="Test Vapi" action={settingsApi.testVapi} />}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Carrier"
+          description="Where your Australian phone numbers come from."
+        />
+        <div className="space-y-4 p-6">
+          <SecretField
+            label="Crazytel API key"
+            masked={data.crazytel_api_key_masked}
+            disabled={!canEdit}
+            value={secrets.crazytel_api_key}
+            onChange={(value) => setSecrets({ ...secrets, crazytel_api_key: value })}
+          />
+          <p className="text-xs text-muted-foreground">
+            Your own Crazytel account, so number and call charges stay with you.
+            Australian landline and mobile numbers, dialled through a SIP trunk
+            this platform sets up for you the first time you buy one.
+          </p>
+
+          {data.crazytel_api_key_masked ? (
+            <CarrierRegistration provider="crazytel" disabled={!canEdit} />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Add a Crazytel API key above to register a service address and buy
+              Australian numbers.
+            </p>
+          )}
         </div>
       </Card>
 

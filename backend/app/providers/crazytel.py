@@ -38,6 +38,7 @@ import httpx
 
 from app.core.errors import ProviderError, ProviderNotConfiguredError, ValidationError
 from app.core.phone import normalise_phone
+from app.core.ratelimit import CRAZYTEL_PER_TENANT, limiter
 from app.models.enums import Attestation, Provider
 from app.providers.base import (
     AttestationInfo,
@@ -54,9 +55,10 @@ logger = logging.getLogger(__name__)
 BASE_URL = "https://www.crazytel.io/api"
 PROVIDER_LABEL = "Crazytel"
 
-#: Documented account-wide ceiling. Enforced on our side too, in
-#: ``app.services.numbers``, so a busy screen does not spend a tenant's whole
-#: quota and start failing their purchases.
+#: The carrier's published account-wide ceiling, for reference. What this
+#: adapter actually holds itself to is ``CRAZYTEL_PER_TENANT``, set a little
+#: below it so a busy screen cannot spend an organisation's whole minute and
+#: make their next purchase fail at the carrier.
 RATE_LIMIT_PER_MINUTE = 60
 
 #: The carrier caps a search response at ten regardless of what is asked for.
@@ -80,11 +82,18 @@ ROUTE_URI = "uri"
 
 class CrazytelProvider:
     name = Provider.CRAZYTEL
+    #: Categories this carrier sells, published so the interface offers exactly
+    #: these rather than keeping a second copy that can drift.
+    number_types = NUMBER_TYPES
     #: Inventory is addressed geographically and by category, never by area
     #: code — Australian numbering does not work that way.
     search_filters = ("country", "state", "city", "number_type")
     #: Emergency-services registration is mandatory before purchase.
     requires_registration = True
+    #: Sells transport, not origination — there is no call-placing endpoint in
+    #: this API at all — so a number here cannot dial until a voice engine has
+    #: been registered against the trunk.
+    requires_bridge = True
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         key = (credentials.api_key or "").strip()
@@ -96,9 +105,23 @@ class CrazytelProvider:
             )
         self._key = key
         self._timeout = timeout
+        # The quota is per Crazytel account, and each organisation brings its
+        # own, so the bucket is the organisation. Without an account to attribute
+        # calls to there is nothing meaningful to count, and the carrier's own
+        # 429 remains the backstop.
+        self._quota_bucket = (
+            str(credentials.tenant_id) if credentials.tenant_id is not None else None
+        )
 
     # ------------------------------------------------------------- transport
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        # Held just under the carrier's published ceiling. Enforced here rather
+        # than at the routes so that a background sync, a rotation and an
+        # operator browsing numbers all draw on the same budget — which is what
+        # the carrier actually counts.
+        if self._quota_bucket is not None:
+            limiter.check("crazytel", self._quota_bucket, CRAZYTEL_PER_TENANT)
+
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 response = await client.request(

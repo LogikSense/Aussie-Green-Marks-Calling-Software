@@ -250,12 +250,23 @@ export const CHANNEL_LABELS = {
   other: 'Other channel',
 };
 
+/** Carrier number categories, named for people rather than for the carrier.
+ *  Which of these a carrier actually sells comes from its capabilities
+ *  endpoint — this only supplies the wording. */
+export const NUMBER_TYPE_LABELS = {
+  geographic: 'Geographic (landline)',
+  mobile: 'Mobile',
+  tollfree: 'Toll free (1800)',
+  'special-rate': 'Special rate (1300)',
+};
+
 /** Vendors are proper nouns; the API sends their slugs. */
 export const PROVIDER_LABELS = {
   vapi: 'Vapi',
   signalwire: 'SignalWire',
   twilio: 'Twilio',
   telnyx: 'Telnyx',
+  crazytel: 'Crazytel',
 };
 
 export function labelFor(map, value, fallback = EM_DASH) {

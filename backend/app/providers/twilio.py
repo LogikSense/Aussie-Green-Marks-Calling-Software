@@ -44,8 +44,12 @@ class TwilioProvider:
     name = Provider.TWILIO
     #: Area code is the only inventory dimension this carrier exposes.
     search_filters = ("country", "area_code")
+    #: This carrier does not categorise inventory by type.
+    number_types = ()
     #: No emergency-services registration is demanded before purchase.
     requires_registration = False
+    #: Places its own calls, so its numbers need no trunk of ours.
+    requires_bridge = False
 
     def __init__(self, credentials: ProviderCredentials):
         if not credentials.account_sid or not credentials.auth_token:

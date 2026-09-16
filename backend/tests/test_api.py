@@ -850,3 +850,193 @@ def test_the_elevenlabs_key_is_stored_masked_like_every_other_credential(
     assert "sk_elevenlabs_secret_zz99" not in str(body)
     assert body["elevenlabs_api_key_masked"].endswith("zz99")
     assert body["voice_catalogue_available"] is True
+
+
+# ============================================================ carriers
+@pytest.fixture
+def crazytel(monkeypatch):
+    """The carrier, stubbed at the registry boundary.
+
+    Stubbed there rather than over HTTP because what these tests are about is
+    the wiring — that registration gates a purchase, that capabilities come
+    from the adapter — not how the carrier is reached.
+    """
+    from app.models.enums import Provider
+    from app.providers.base import PurchasedNumber
+    from app.providers.registry import NUMBER_ENGINES
+    from app.services import carriers as carrier_service
+
+    state = SimpleNamespace(purchases=[], bridged=[], addresses=[], owners=[])
+
+    class Stub:
+        name = Provider.CRAZYTEL
+        search_filters = ("country", "state", "city", "number_type")
+        number_types = ("geographic", "mobile")
+        requires_registration = True
+        requires_bridge = True
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def list_addresses(self):
+            return state.addresses
+
+        async def list_owners(self):
+            return state.owners
+
+        async def create_address(self, fields):
+            state.addresses.append({"id": "addr-1", **dict(fields)})
+            return "addr-1"
+
+        async def create_person(self, fields):
+            state.owners.append({"id": "person-1", **dict(fields)})
+            return "person-1"
+
+        async def list_states(self, country="AU"):
+            return ["NSW", "VIC"]
+
+        async def purchase_number(self, phone_number, *, voice_url=None, registration=None):
+            state.purchases.append((phone_number, registration))
+            return PurchasedNumber(
+                phone_number=phone_number,
+                provider_sid=phone_number.lstrip("+"),
+                country="AU",
+            )
+
+    monkeypatch.setitem(NUMBER_ENGINES, Provider.CRAZYTEL, Stub)
+
+    async def _bridge(db, *, number, engine=None):
+        number.voice_engine_number_id = f"vapi-{number.id}"
+        state.bridged.append(number.phone_number)
+        return SimpleNamespace(trunk=None, number=number, trunk_created=True)
+
+    monkeypatch.setattr(carrier_service, "bridge_number", _bridge)
+    return state
+
+
+def _enable_crazytel(client, session):
+    client.put(
+        "/api/v1/settings", headers=_auth(session), json={"crazytel_api_key": "ct_live_key"}
+    )
+
+
+def test_a_carrier_appears_only_once_its_key_is_entered(client, alpha, crazytel):
+    before = client.get("/api/v1/numbers/providers", headers=_auth(alpha)).json()
+    assert "crazytel" not in before
+
+    _enable_crazytel(client, alpha)
+
+    after = client.get("/api/v1/numbers/providers", headers=_auth(alpha)).json()
+    assert "crazytel" in after
+
+
+def test_capabilities_are_read_from_the_adapter_not_a_table(client, alpha, crazytel):
+    _enable_crazytel(client, alpha)
+
+    body = client.get(
+        "/api/v1/numbers/providers/crazytel/capabilities", headers=_auth(alpha)
+    ).json()
+
+    assert body["search_filters"] == ["country", "state", "city", "number_type"]
+    assert body["number_types"] == ["geographic", "mobile"]
+    assert body["requires_registration"] is True
+    assert body["registered"] is False
+
+
+def test_an_australian_number_cannot_be_bought_before_registration(
+    client, alpha, crazytel
+):
+    """The carrier would refuse it anyway. Refusing here says why, and says it
+    before any money moves."""
+    _enable_crazytel(client, alpha)
+
+    response = client.post(
+        "/api/v1/numbers",
+        headers=_auth(alpha),
+        json={"provider": "crazytel", "phone_number": "+61283193000"},
+    )
+
+    assert response.status_code == 422
+    assert "emergency services" in response.json()["error"]["message"]
+    assert crazytel.purchases == [], "nothing should reach the carrier"
+
+
+def test_registering_then_buying_bridges_the_number_in_one_step(
+    client, alpha, crazytel
+):
+    """A number in the inventory that silently cannot be called from is the
+    worst of both states, so the trunk is set up as part of the purchase."""
+    _enable_crazytel(client, alpha)
+
+    client.post(
+        "/api/v1/carriers/crazytel/addresses",
+        headers=_auth(alpha),
+        json={"city": "Sydney", "state": "NSW", "postcode": "2000"},
+    )
+    client.post(
+        "/api/v1/carriers/crazytel/owners",
+        headers=_auth(alpha),
+        json={
+            "name_1": "Vance",
+            "name_2": "Marcus",
+            "title": "Mr",
+            "person_type": "B",
+            "contact_number": "+61406511984",
+            "nickname": "Acme",
+            "contact_name_1": "Marcus",
+            "contact_name_2": "Vance",
+            "birthdate": "1985-04-12",
+        },
+    )
+
+    registration = client.get(
+        "/api/v1/carriers/crazytel/registration", headers=_auth(alpha)
+    ).json()
+    assert registration["address_id"] == "addr-1"
+    assert registration["person_id"] == "person-1"
+
+    bought = client.post(
+        "/api/v1/numbers",
+        headers=_auth(alpha),
+        json={"provider": "crazytel", "phone_number": "+61283193000"},
+    )
+    assert bought.status_code == 201, bought.text
+    assert bought.json()["bridged"] is True
+
+    # The registration actually reached the carrier with the purchase.
+    _, sent = crazytel.purchases[0]
+    assert (sent.address_id, sent.person_id) == ("addr-1", "person-1")
+    assert crazytel.bridged == ["+61283193000"]
+
+
+def test_registration_is_admin_only(client, alpha, crazytel):
+    """An address given to emergency services is not an agent's to change."""
+    _enable_crazytel(client, alpha)
+    client.post(
+        "/api/v1/auth/users",
+        headers=_auth(alpha),
+        json={
+            "email": "carrier-agent@example.com",
+            "password": "Thunder-Valley-42",
+            "role": "agent",
+        },
+    )
+    agent = client.post(
+        "/api/v1/auth/login",
+        json={"email": "carrier-agent@example.com", "password": "Thunder-Valley-42"},
+    ).json()
+
+    response = client.post(
+        "/api/v1/carriers/crazytel/addresses",
+        headers=_auth(agent),
+        json={"city": "Sydney", "state": "NSW", "postcode": "2000"},
+    )
+    assert response.status_code == 403
+
+
+def test_the_carrier_key_is_stored_masked(client, alpha, crazytel):
+    _enable_crazytel(client, alpha)
+
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert "ct_live_key" not in str(body)
+    assert body["crazytel_api_key_masked"].endswith("_key")

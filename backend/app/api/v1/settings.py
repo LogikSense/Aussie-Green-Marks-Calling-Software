@@ -21,7 +21,11 @@ from app.models.tenancy import TenantSettings
 from app.providers.registry import configured_number_providers, configured_voice_providers
 from app.schemas.common import Acknowledged
 from app.schemas.models import TenantSettingsOut, TenantSettingsUpdate, VoiceSettings
-from app.services import chatwoot as chatwoot_service, voices as voice_service
+from app.services import (
+    carriers as carrier_service,
+    chatwoot as chatwoot_service,
+    voices as voice_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,9 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         voice_settings=row.voice_settings,
         vapi_api_key_masked=mask_secret(decrypt_secret(row.vapi_api_key)),
         elevenlabs_api_key_masked=mask_secret(decrypt_secret(row.elevenlabs_api_key)),
+        crazytel_api_key_masked=mask_secret(decrypt_secret(row.crazytel_api_key)),
+        carrier_registered=carrier_service.registration_for(scope.db, scope.tenant_id)
+        is not None,
         voice_catalogue_available=bool(
             voice_service.credentials(scope.db, scope.tenant_id).api_key
         ),
@@ -141,6 +148,7 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         "crm_api_key",
         "chatwoot_access_token",
         "elevenlabs_api_key",
+        "crazytel_api_key",
     ):
         if (secret := payload.pop(field, None)) is not None:
             setattr(row, field, encrypt_secret(secret))

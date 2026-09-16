@@ -72,8 +72,12 @@ class SignalWireProvider:
     uses_owned_caller_id = True
     #: Area code is the only inventory dimension this carrier exposes.
     search_filters = ("country", "area_code")
+    #: This carrier does not categorise inventory by type.
+    number_types = ()
     #: No emergency-services registration is demanded before purchase.
     requires_registration = False
+    #: Places its own calls, so its numbers need no trunk of ours.
+    requires_bridge = False
     #: SignalWire renders ElevenLabs speech from its own catalogue of stock
     #: voices. A voice id from the organisation's own ElevenLabs account —
     #: a clone, or a designed voice — does not resolve on the platform, so the

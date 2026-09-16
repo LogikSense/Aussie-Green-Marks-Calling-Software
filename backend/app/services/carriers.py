@@ -35,7 +35,7 @@ from app.models.enums import Provider
 from app.models.telephony import CarrierTrunk, PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers.base import NumberRegistration, SipTrunk
-from app.providers.crazytel import CrazytelProvider, generate_trunk_password
+from app.providers.crazytel import generate_trunk_password
 from app.providers.registry import get_number_provider, get_voice_provider, number_engine
 
 logger = logging.getLogger(__name__)
@@ -57,6 +57,22 @@ class BridgeResult:
 
 
 # ------------------------------------------------------------- registration
+def settings_row(db: Session, tenant_id: int) -> TenantSettings:
+    """The organisation's settings row, created on first use.
+
+    Registering with a carrier is often the first thing an organisation does,
+    which is before anything else has caused the row to exist.
+    """
+    row = db.execute(
+        select(TenantSettings).where(TenantSettings.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if row is None:
+        row = TenantSettings(tenant_id=tenant_id)
+        db.add(row)
+        db.flush()
+    return row
+
+
 def registration_for(db: Session, tenant_id: int) -> Optional[NumberRegistration]:
     """The organisation's registered address and account holder, if set."""
     row = db.execute(
@@ -111,7 +127,7 @@ async def ensure_trunk(
         return existing, False
 
     carrier = get_number_provider(db, tenant_id, provider)
-    if not isinstance(carrier, CrazytelProvider):
+    if not hasattr(carrier, "create_trunk"):
         raise ValidationError(f"{provider.value} does not supply SIP trunks.")
 
     # Generated, not asked for: nobody types this, and the carrier will never
@@ -228,7 +244,7 @@ async def unbridge_number(
         return False
     try:
         voice = get_voice_provider(db, number.tenant_id, engine)
-        await voice.release_number(number.voice_engine_number_id)
+        await voice.unregister_number(number.voice_engine_number_id)
     except ProviderError:
         logger.warning(
             "number_unbridge_failed number=%s engine_number_id=%s",

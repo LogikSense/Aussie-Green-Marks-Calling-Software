@@ -477,6 +477,10 @@ class NumberOut(Schema):
     last_rotated_at: Optional[datetime]
     created_at: Optional[datetime] = None
     health: Optional[NumberHealthOut] = None
+    #: Set once the voice engine has been taught to dial through this number's
+    #: carrier trunk. Until then a number from a transport-only carrier is in
+    #: the inventory but cannot be called from, and the interface says so.
+    bridged: bool = False
 
 
 class AvailableNumberOut(Schema):
@@ -486,6 +490,85 @@ class AvailableNumberOut(Schema):
     region: Optional[str]
     country: Optional[str]
     monthly_cost: Optional[float]
+    #: Carrier-specific facts — number type, setup fee, channel count. Passed
+    #: through rather than flattened into columns of ours, because what a
+    #: carrier reports differs and inventing a common shape would drop the
+    #: parts that matter for choosing (an AU mobile versus a landline).
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+
+
+class CarrierCapabilitiesOut(Schema):
+    """What a carrier can be asked, so the interface offers only that."""
+
+    provider: Provider
+    #: NumberSearch fields this carrier honours; the rest are not rendered.
+    search_filters: list[str]
+    #: True when a service address and account holder must exist first.
+    requires_registration: bool
+    #: True when the organisation has already provided them.
+    registered: bool
+    #: True when numbers from this carrier need a trunk before they can dial.
+    requires_bridge: bool
+    #: Categories this carrier sells, in its own vocabulary. Empty when it does
+    #: not categorise inventory, in which case no type control is offered.
+    number_types: list[str] = Field(default_factory=list)
+
+
+class CarrierRegistrationOut(Schema):
+    """The address and account holder numbers are registered against.
+
+    Identifiers only. The personal data itself stays at the carrier, which is
+    where the regulator expects it to be held.
+    """
+
+    address_id: Optional[str] = None
+    person_id: Optional[str] = None
+    #: What the carrier has on file, for confirming the right one is selected.
+    addresses: list[dict[str, Any]] = Field(default_factory=list)
+    owners: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CarrierAddressRequest(Schema):
+    """An Australian service address, in the carrier's own G-NAF shape.
+
+    Deliberately not remodelled into a tidy street/number pair: this is the
+    address given to emergency services, and the carrier's field set is the one
+    the regulator's data matches against. Optional parts are passed through
+    untouched rather than guessed at.
+    """
+
+    city: Annotated[str, Field(min_length=1, max_length=128)]
+    state: Annotated[str, Field(min_length=2, max_length=8)]
+    postcode: Annotated[str, Field(pattern=r"^\d{4}$")]
+    street_name: Optional[Annotated[str, Field(max_length=128)]] = None
+    street_type: Optional[Annotated[str, Field(max_length=32)]] = None
+    street_number_first: Optional[Annotated[str, Field(max_length=16)]] = None
+    unit_type: Optional[Annotated[str, Field(max_length=32)]] = None
+    unit_number: Optional[Annotated[str, Field(max_length=16)]] = None
+    building_name: Optional[Annotated[str, Field(max_length=128)]] = None
+    nickname: Optional[Annotated[str, Field(max_length=128)]] = None
+
+
+class CarrierPersonRequest(Schema):
+    """The account holder a number is registered to."""
+
+    name_1: Annotated[str, Field(min_length=1, max_length=128)]
+    name_2: Annotated[str, Field(min_length=1, max_length=128)]
+    title: Annotated[str, Field(min_length=1, max_length=32)]
+    #: R residential, B business, G government, C charity, N not-for-profit.
+    person_type: Annotated[str, Field(pattern=r"^[RBGCN]$")]
+    contact_number: Annotated[str, Field(min_length=1, max_length=32)]
+    nickname: Annotated[str, Field(min_length=1, max_length=128)]
+    contact_name_1: Annotated[str, Field(min_length=1, max_length=128)]
+    contact_name_2: Annotated[str, Field(min_length=1, max_length=128)]
+    birthdate: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+
+
+class CarrierRegistrationSelect(Schema):
+    """Choose which registered address and holder new numbers are bought against."""
+
+    address_id: Annotated[str, Field(min_length=1, max_length=64)]
+    person_id: Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class PurchaseNumberRequest(Schema):
@@ -555,9 +638,13 @@ class TenantSettingsOut(Schema):
     crm_api_key_masked: str = ""
     chatwoot_access_token_masked: str = ""
     elevenlabs_api_key_masked: str = ""
+    crazytel_api_key_masked: str = ""
     #: True when a voice catalogue can be listed at all — with this
     #: organisation's own key or the platform's.
     voice_catalogue_available: bool = False
+    #: True once a service address and account holder are registered, which
+    #: Australian numbers cannot be bought without.
+    carrier_registered: bool = False
 
     #: Which providers this deployment can actually offer, so the UI does not
     #: present a tab that can only ever return a configuration error.
@@ -587,6 +674,7 @@ class TenantSettingsUpdate(Schema):
     crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
     elevenlabs_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+    crazytel_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
 
 
 # =============================================================== api keys

@@ -495,3 +495,66 @@ def test_terminal_leads_are_never_reclaimed(db, setup):
     db.flush()
 
     assert dialer.claim_leads(db, worker_id="w1", limit=10) == []
+
+
+# =============================== caller-ID rotation on a bought-in trunk
+def test_a_vapi_campaign_rotates_between_bridged_numbers(db, setup):
+    """Vapi campaigns used to skip caller-ID selection entirely and always dial
+    from one organisation-wide number, so the reputation engine had nothing to
+    act on. A number bridged to Vapi over a carrier's trunk is a real caller ID
+    and must be chosen like any other — whichever carrier sold it.
+    """
+    from app.models import NumberStatus, PhoneNumber
+
+    tenant, _, campaign = setup
+    campaign.provider = Provider.VAPI
+
+    healthy = PhoneNumber(
+        tenant_id=tenant.id,
+        provider=Provider.CRAZYTEL,
+        phone_number="+61283193000",
+        country="AU",
+        status=NumberStatus.ACTIVE,
+        voice_engine_number_id="vapi-number-1",
+    )
+    # Same organisation, same carrier, but never bridged: the engine cannot
+    # reach it, so it must never be offered as a caller ID.
+    unbridged = PhoneNumber(
+        tenant_id=tenant.id,
+        provider=Provider.CRAZYTEL,
+        phone_number="+61283193001",
+        country="AU",
+        status=NumberStatus.ACTIVE,
+    )
+    db.add_all([healthy, unbridged])
+    db.flush()
+
+    chosen = dialer.select_caller_id(
+        db, tenant_id=tenant.id, destination="+61406511984", bridged_only=True
+    )
+    assert chosen is not None
+    assert chosen.phone_number == "+61283193000"
+
+    # And the engine is addressed by that number's own identifier, so the
+    # rotation actually decides what the recipient sees.
+    assert dialer.provider_number_id(db, campaign, chosen) == "vapi-number-1"
+
+
+def test_a_vapi_campaign_without_bridged_numbers_keeps_the_organisation_setting(
+    db, setup
+):
+    """Organisations using numbers Vapi itself owns are unaffected."""
+    from app.models import TenantSettings
+
+    tenant, _, campaign = setup
+    campaign.provider = Provider.VAPI
+    db.add(TenantSettings(tenant_id=tenant.id, vapi_phone_number_id="vapi-owned-1"))
+    db.flush()
+
+    assert (
+        dialer.select_caller_id(
+            db, tenant_id=tenant.id, destination="+61406511984", bridged_only=True
+        )
+        is None
+    )
+    assert dialer.provider_number_id(db, campaign, None) == "vapi-owned-1"
