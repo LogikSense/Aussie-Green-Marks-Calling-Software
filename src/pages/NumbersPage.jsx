@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Hash, Info, Plus, RefreshCw, RotateCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { numbers as numbersApi } from '../api/endpoints';
+import { carriers as carriersApi, numbers as numbersApi } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -24,6 +25,9 @@ import {
   ATTESTATION_LABELS,
   HEALTH_LABELS,
   HEALTH_TONES,
+  NUMBER_TYPE_LABELS,
+  PROVIDER_LABELS,
+  formatCurrency,
   formatDateTime,
   formatNumber,
   formatPercent,
@@ -104,9 +108,19 @@ export default function NumbersPage() {
                   header: 'Number',
                   render: (number) => (
                     <div className="min-w-0">
-                      <p className="tabular-nums font-medium">{formatPhone(number.phone_number)}</p>
+                      <p className="flex items-center gap-2 tabular-nums font-medium">
+                        {formatPhone(number.phone_number)}
+                        {/* A number on a carrier that only supplies transport
+                            cannot place a call until the voice engine has been
+                            taught to reach it. Saying so here is the difference
+                            between a number that looks fine and a campaign that
+                            fails on its first lead. */}
+                        {number.provider === 'crazytel' && !number.bridged && (
+                          <Badge tone="caution">Not connected</Badge>
+                        )}
+                      </p>
                       <p className="text-xs text-muted-foreground">
-                        {number.provider}
+                        {labelFor(PROVIDER_LABELS, number.provider)}
                         {number.country && ` · ${number.country}`}
                         {number.locality && ` · ${number.locality}`}
                       </p>
@@ -252,24 +266,40 @@ function SyncButton({ providers, onSynced }) {
 
 function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
   const [provider, setProvider] = useState(providers[0] || '');
-  const [country, setCountry] = useState('AU');
-  const [areaCode, setAreaCode] = useState('');
+  const [filters, setFilters] = useState({ country: 'AU', area_code: '', state: '', city: '', number_type: '' });
   const [selected, setSelected] = useState(null);
+
+  const active = provider || providers[0];
+
+  // Carriers disagree about how inventory is addressed — an area code means
+  // nothing to an Australian carrier, which sells by state and number type.
+  // The carrier says which dimensions it honours, so the form never offers a
+  // control whose value would be dropped on the way out.
+  const capabilities = useQuery(
+    ({ signal }) => numbersApi.capabilities(active, { signal }),
+    { deps: [active], enabled: open && Boolean(active) },
+  );
+  const honours = (field) => capabilities.data?.search_filters?.includes(field);
+
+  const states = useQuery(
+    ({ signal }) => carriersApi.states(active, filters.country, { signal }),
+    { deps: [active, filters.country], enabled: open && Boolean(active) && honours('state') },
+  );
 
   const search = useMutation(() =>
     numbersApi.available({
-      provider: provider || providers[0],
-      country,
-      area_code: areaCode || undefined,
+      provider: active,
+      country: filters.country,
+      // Only what this carrier understands is sent.
+      area_code: honours('area_code') ? filters.area_code || undefined : undefined,
+      state: honours('state') ? filters.state || undefined : undefined,
+      city: honours('city') ? filters.city || undefined : undefined,
+      number_type: honours('number_type') ? filters.number_type || undefined : undefined,
     }),
   );
 
   const purchase = useMutation(
-    () =>
-      numbersApi.purchase({
-        provider: provider || providers[0],
-        phone_number: selected,
-      }),
+    () => numbersApi.purchase({ provider: active, phone_number: selected }),
     {
       onSuccess: () => {
         onPurchased();
@@ -278,6 +308,10 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
       },
     },
   );
+
+  const set = (patch) => setFilters((current) => ({ ...current, ...patch }));
+  const needsRegistration =
+    capabilities.data?.requires_registration && !capabilities.data?.registered;
 
   return (
     <Dialog
@@ -292,7 +326,7 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
           </Button>
           <Button
             isPending={purchase.isPending}
-            disabled={!selected}
+            disabled={!selected || needsRegistration}
             onClick={() => purchase.mutate().catch(() => {})}
           >
             Buy {selected ? formatPhone(selected) : 'number'}
@@ -303,18 +337,33 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
       <div className="space-y-4">
         <ErrorState error={purchase.error || search.error} />
 
+        {needsRegistration && (
+          <p className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              {labelFor(PROVIDER_LABELS, active)} numbers must be registered to a
+              service address and an account holder before they can be bought —
+              the address is given to emergency services. Add both under{' '}
+              <Link to="/settings" className="font-medium underline">
+                Settings → Carrier
+              </Link>
+              .
+            </span>
+          </p>
+        )}
+
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Provider">
-            <Select value={provider} onChange={(event) => setProvider(event.target.value)}>
+            <Select value={provider} onChange={(event) => { setProvider(event.target.value); setSelected(null); }}>
               {providers.map((item) => (
                 <option key={item} value={item}>
-                  {item}
+                  {labelFor(PROVIDER_LABELS, item)}
                 </option>
               ))}
             </Select>
           </Field>
           <Field label="Country">
-            <Select value={country} onChange={(event) => setCountry(event.target.value)}>
+            <Select value={filters.country} onChange={(event) => set({ country: event.target.value, state: '' })}>
               {COUNTRIES.map((item) => (
                 <option key={item.code} value={item.code}>
                   {item.label}
@@ -322,13 +371,55 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
               ))}
             </Select>
           </Field>
-          <Field label="Area code" hint="Optional">
-            <Input
-              value={areaCode}
-              placeholder="e.g. 02"
-              onChange={(event) => setAreaCode(event.target.value)}
-            />
-          </Field>
+
+          {honours('area_code') && (
+            <Field label="Area code" hint="Optional">
+              <Input
+                value={filters.area_code}
+                placeholder="e.g. 02"
+                onChange={(event) => set({ area_code: event.target.value })}
+              />
+            </Field>
+          )}
+
+          {honours('number_type') && (
+            <Field label="Number type" hint="Mobile caller IDs are answered more often">
+              <Select
+                value={filters.number_type}
+                onChange={(event) => set({ number_type: event.target.value })}
+              >
+                <option value="">Any</option>
+                {(capabilities.data?.number_types || []).map((item) => (
+                  <option key={item} value={item}>
+                    {labelFor(NUMBER_TYPE_LABELS, item)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+
+          {honours('state') && (
+            <Field label="State" hint="Where the carrier has stock">
+              <Select value={filters.state} onChange={(event) => set({ state: event.target.value, city: '' })}>
+                <option value="">Any</option>
+                {(states.data || []).map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+
+          {honours('city') && (
+            <Field label="City" hint="Optional">
+              <Input
+                value={filters.city}
+                placeholder="e.g. Sydney"
+                onChange={(event) => set({ city: event.target.value })}
+              />
+            </Field>
+          )}
         </div>
 
         <Button
@@ -348,8 +439,8 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
         ) : search.data ? (
           search.data.length === 0 ? (
             <p className="rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">
-              No numbers are available in {country}
-              {areaCode ? ` with area code ${areaCode}` : ''}. Try another area code.
+              No numbers match that search in {filters.country}. Try a different
+              {honours('state') ? ' state or number type' : ' area code'}.
             </p>
           ) : (
             <ul className="max-h-56 space-y-1.5 overflow-y-auto">
@@ -359,15 +450,25 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
                     type="button"
                     onClick={() => setSelected(item.phone_number)}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-sm transition-colors',
+                      'flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left text-sm transition-colors',
                       selected === item.phone_number
                         ? 'border-primary bg-primary/5'
                         : 'border-border hover:bg-accent',
                     )}
                   >
                     <span className="tabular-nums">{formatPhone(item.phone_number)}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {[item.locality, item.region].filter(Boolean).join(', ') || item.country}
+                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                      {item.capabilities?.number_type && (
+                        <Badge tone="neutral">{item.capabilities.number_type}</Badge>
+                      )}
+                      <span>
+                        {[item.locality, item.region].filter(Boolean).join(', ') || item.country}
+                      </span>
+                      {item.monthly_cost != null && (
+                        <span className="tabular-nums">
+                          {formatCurrency(item.monthly_cost)}/mo
+                        </span>
+                      )}
                     </span>
                   </button>
                 </li>

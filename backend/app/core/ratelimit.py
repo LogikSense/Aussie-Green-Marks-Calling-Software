@@ -56,6 +56,12 @@ NUMBER_PURCHASE_PER_TENANT = Limit(requests=10, window_seconds=3600)
 # General API ceiling, per authenticated tenant.
 API_PER_TENANT = Limit(requests=1200, window_seconds=60)
 
+# Carriers that publish their own per-account quota. Held a little under the
+# stated ceiling so a browsing screen cannot spend the whole minute and make
+# the organisation's next *purchase* fail with the carrier's 429 — our refusal
+# is recoverable and says so; theirs arrives mid-transaction.
+CRAZYTEL_PER_TENANT = Limit(requests=50, window_seconds=60)
+
 
 class _InProcessCounter:
     """Fallback store. Correct for a single process, useless across many."""

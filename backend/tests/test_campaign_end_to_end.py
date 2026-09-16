@@ -435,3 +435,35 @@ async def test_a_late_status_update_cannot_reopen_a_finished_call(
     assert call.status is CallStatus.COMPLETED
     assert db.get(Wallet, campaign_world["wallet"].id).balance == balance_after
     assert db.query(Transaction).count() == 1
+
+
+# ================================================== what reaches the provider
+@pytest.mark.asyncio
+async def test_the_campaigns_voice_reaches_the_provider_on_a_real_dial(
+    db, campaign_world, stub
+):
+    """The voice must survive the whole dial, not just the resolver.
+
+    ``resolve_agent`` set the voice and ``dial_lead`` then rebuilt the agent
+    spec by hand to attach contact context — silently dropping it. Every voice
+    test passed, because they all stopped at the resolver; no campaign call
+    ever carried the voice an operator had chosen.
+    """
+    campaign = campaign_world["campaign"]
+    lead = campaign_world["leads"][0]
+    campaign.voice_settings = {
+        "voice_id": "Rachel",
+        "model": "eleven_flash_v2_5",
+        "language": "en-AU",
+    }
+    db.flush()
+
+    assert await dialer.dial_lead(db, lead=lead, campaign=campaign) is True
+
+    request = stub.placed[-1]
+    assert request.agent.voice is not None, "the chosen voice never reached the provider"
+    assert request.agent.voice.voice_id == "Rachel"
+    assert request.agent.voice.model == "eleven_flash_v2_5"
+    assert request.agent.voice.language == "en-AU"
+    # And the contact context the rebuild existed to add is still there.
+    assert request.agent.context["campaign_name"] == campaign.name

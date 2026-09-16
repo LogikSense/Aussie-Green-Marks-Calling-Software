@@ -22,6 +22,7 @@ from app.providers.base import (
     OutboundCallRequest,
     PlacedCall,
     ProviderCredentials,
+    SipTrunk,
     VoiceSpec,
 )
 
@@ -195,6 +196,93 @@ class VapiProvider:
 
     async def fetch_assistant(self, assistant_id: str) -> dict:
         return await self._request("GET", f"/assistant/{assistant_id}")
+
+    # ------------------------------------------------- bring-your-own trunks
+    async def register_trunk(self, trunk: SipTrunk, *, secret: str) -> str:
+        """Teach Vapi to dial out through a carrier's SIP trunk.
+
+        Returns the credential id Vapi will address it by. ``inboundEnabled``
+        is false because this platform dials *out*: Vapi's own documentation
+        warns that leaving inbound on makes gateway creation fail with some
+        carriers, and an inbound gateway would additionally need the carrier's
+        numeric IP rather than its hostname.
+        """
+        if not trunk.host:
+            raise ProviderNotConfiguredError(
+                "The carrier did not supply a SIP host for that trunk, so it "
+                "cannot be registered for outbound calls.",
+                provider=PROVIDER_LABEL,
+            )
+
+        payload = await self._request(
+            "POST",
+            "/credential",
+            json={
+                "provider": "byo-sip-trunk",
+                "name": (trunk.description or trunk.username)[:100],
+                "gateways": [{"ip": trunk.host, "inboundEnabled": False}],
+                # Carriers expect E.164 on the wire; this platform stores E.164
+                # and the carrier's own username separately.
+                "outboundLeadingPlusEnabled": True,
+                "outboundAuthenticationPlan": {
+                    "authUsername": trunk.username,
+                    "authPassword": secret,
+                },
+            },
+        )
+        credential_id = (payload or {}).get("id")
+        if not credential_id:
+            raise ProviderError(
+                "Vapi accepted the SIP trunk but returned no credential id.",
+                provider=PROVIDER_LABEL,
+                upstream=str(payload)[:500],
+            )
+        return str(credential_id)
+
+    async def register_number(
+        self, phone_number: str, *, credential_id: str, name: Optional[str] = None
+    ) -> str:
+        """Attach a number this platform owns elsewhere to a Vapi trunk.
+
+        Returns Vapi's ``phoneNumberId`` — what an outbound call is addressed
+        by. One per number, so caller-ID rotation can choose between them.
+        """
+        payload = await self._request(
+            "POST",
+            "/phone-number",
+            json={
+                "provider": "byo-phone-number",
+                "number": phone_number,
+                "credentialId": credential_id,
+                "name": (name or phone_number)[:100],
+                # The number was bought from a real carrier and validated by
+                # libphonenumber on the way in; Vapi's own E.164 check rejects
+                # perfectly valid non-North-American formats.
+                "numberE164CheckEnabled": False,
+            },
+        )
+        number_id = (payload or {}).get("id")
+        if not number_id:
+            raise ProviderError(
+                "Vapi accepted the number but returned no identifier.",
+                provider=PROVIDER_LABEL,
+                upstream=str(payload)[:500],
+            )
+        return str(number_id)
+
+    async def unregister_number(self, number_id: str) -> bool:
+        """Detach a number from Vapi. The number itself stays at the carrier.
+
+        Deliberately not called ``release_number``: that name belongs to the
+        NumberProvider contract and means "give the number back to the
+        carrier". This only undoes the registration.
+        """
+        try:
+            await self._request("DELETE", f"/phone-number/{number_id}")
+            return True
+        except ProviderError:
+            # Already gone is the state we wanted.
+            return False
 
     # -------------------------------------------------------------- webhooks
     def parse_webhook(self, payload: Mapping[str, Any]) -> Optional[CallSnapshot]:

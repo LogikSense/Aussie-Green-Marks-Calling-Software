@@ -70,6 +70,9 @@ export const calls = {
 export const numbers = {
   list: (query, options) => api.get('/numbers', { ...options, query }),
   providers: (options) => api.get('/numbers/providers', options),
+  /** What a carrier can be asked, and what it needs first. */
+  capabilities: (provider, options) =>
+    api.get(`/numbers/providers/${provider}/capabilities`, options),
   available: (query, options) => api.get('/numbers/available', { ...options, query }),
   purchase: (payload) => api.post('/numbers', payload),
   sync: (provider) => api.post('/numbers/sync', undefined, { query: { provider } }),
@@ -79,6 +82,17 @@ export const numbers = {
   refreshAttestation: (id) => api.post(`/numbers/${id}/attestation`),
   rotate: (id, force = false) => api.post(`/numbers/${id}/rotate`, undefined, { query: { force } }),
   release: (id) => api.delete(`/numbers/${id}`),
+};
+
+export const carriers = {
+  registration: (provider, options) =>
+    api.get(`/carriers/${provider}/registration`, options),
+  addAddress: (provider, payload) => api.post(`/carriers/${provider}/addresses`, payload),
+  addOwner: (provider, payload) => api.post(`/carriers/${provider}/owners`, payload),
+  select: (provider, payload) => api.put(`/carriers/${provider}/registration`, payload),
+  states: (provider, country, options) =>
+    api.get(`/carriers/${provider}/states`, { ...options, query: { country } }),
+  balance: (provider, options) => api.get(`/carriers/${provider}/balance`, options),
 };
 
 export const billing = {

@@ -42,6 +42,9 @@ class Provider(StrEnum):
     SIGNALWIRE = "signalwire"
     TWILIO = "twilio"
     TELNYX = "telnyx"
+    #: Australian carrier. Numbers and SIP transport only — it has no
+    #: call-origination API, so it is never a voice engine.
+    CRAZYTEL = "crazytel"
 
 
 class CampaignStatus(StrEnum):

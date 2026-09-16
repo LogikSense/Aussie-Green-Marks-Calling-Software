@@ -134,6 +134,34 @@ class CallSnapshot:
 
 # ------------------------------------------------------------------- numbers
 @dataclass(frozen=True)
+class NumberSearch:
+    """What an operator is looking for in a number.
+
+    Carriers disagree about how inventory is addressed: Twilio and Telnyx search
+    by area code, CrazyTel by Australian state, city and number type. Passing a
+    query object rather than a fixed parameter list means a carrier that
+    understands a dimension can use it and one that does not can ignore it,
+    without every adapter growing keyword arguments it has no answer for.
+
+    Which dimensions actually do something is declared by
+    :attr:`NumberProvider.search_filters`, so the interface offers the operator
+    the controls that carrier honours instead of controls that are silently
+    dropped.
+    """
+
+    country: str
+    limit: int = 20
+    area_code: Optional[str] = None
+    #: Subdivision code — an Australian state (NSW, VIC) where the carrier
+    #: addresses inventory that way.
+    state: Optional[str] = None
+    city: Optional[str] = None
+    #: Carrier's own category (geographic, mobile, tollfree…), passed through
+    #: rather than mapped onto a vocabulary of ours that would go stale.
+    number_type: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class AvailableNumber:
     phone_number: str
     friendly_name: str
@@ -155,6 +183,39 @@ class PurchasedNumber:
     region: Optional[str] = None
     country: Optional[str] = None
     capabilities: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SipTrunk:
+    """A carrier trunk a voice engine can dial out through.
+
+    Carried in neutral terms because two systems have to agree about it: the
+    carrier that issues it and the engine that registers against it. The secret
+    is deliberately absent — carriers accept it on create and never return it,
+    so it is held once, encrypted, by whatever created the trunk.
+    """
+
+    trunk_id: str
+    username: str
+    #: SIP host the engine registers against.
+    host: str
+    caller_id_number: Optional[str] = None
+    enabled: bool = True
+    description: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class NumberRegistration:
+    """Who a number is registered to, and where the service is delivered.
+
+    Required by carriers that must hand an address to emergency services. The
+    ids are the carrier's own, created once per organisation and reused, so
+    this carries references rather than the personal data itself — that stays
+    at the carrier, which is where the regulator expects it.
+    """
+
+    address_id: str
+    person_id: str
 
 
 @dataclass(frozen=True)
@@ -186,6 +247,11 @@ class ProviderCredentials:
     project_id: Optional[str] = None
     space_url: Optional[str] = None
     tenant_owned: bool = False
+    #: Whose account this is. Set for tenant-owned credentials so an adapter
+    #: can hold itself to a carrier's *per-account* request quota — a ceiling
+    #: that is a fact about the carrier's API, not a policy of this platform,
+    #: and so is enforced where it cannot be bypassed.
+    tenant_id: Optional[int] = None
 
     @property
     def is_present(self) -> bool:
@@ -225,14 +291,31 @@ class NumberProvider(Protocol):
     """Manages phone-number inventory at a carrier."""
 
     name: Provider
+    #: Which :class:`NumberSearch` fields this carrier actually honours. The
+    #: interface renders these and only these, so an operator is never given a
+    #: filter the carrier will drop on the floor.
+    search_filters: tuple[str, ...]
+    #: True when the carrier supplies transport but places no calls itself, so
+    #: a number of theirs is inert until a voice engine has been registered
+    #: against their SIP trunk. Separate from ``requires_registration``: the two
+    #: coincide for Crazytel but are different facts, and a carrier could
+    #: demand a registered address while still placing its own calls.
+    requires_bridge: bool
+    #: True when buying a number requires a registered service address and
+    #: account holder first. Australian carriers do — the address is what
+    #: emergency services are given — and a purchase attempted without one is
+    #: refused by the carrier, so the interface collects it beforehand.
+    requires_registration: bool
 
-    async def search_numbers(
-        self, *, country: str, area_code: Optional[str] = None, limit: int = 20
-    ) -> list[AvailableNumber]:
+    async def search_numbers(self, query: NumberSearch) -> list[AvailableNumber]:
         ...
 
     async def purchase_number(
-        self, phone_number: str, *, voice_url: Optional[str] = None
+        self,
+        phone_number: str,
+        *,
+        voice_url: Optional[str] = None,
+        registration: Optional["NumberRegistration"] = None,
     ) -> PurchasedNumber:
         ...
 

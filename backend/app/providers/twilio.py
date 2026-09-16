@@ -24,6 +24,7 @@ from app.core.errors import ProviderError, ProviderNotConfiguredError
 from app.core.phone import normalise_phone
 from app.models.enums import Attestation, Provider
 from app.providers.base import (
+    NumberSearch,
     AttestationInfo,
     AvailableNumber,
     ProviderCredentials,
@@ -41,6 +42,14 @@ _ATTESTATION = {"A": Attestation.A, "B": Attestation.B, "C": Attestation.C}
 
 class TwilioProvider:
     name = Provider.TWILIO
+    #: Area code is the only inventory dimension this carrier exposes.
+    search_filters = ("country", "area_code")
+    #: This carrier does not categorise inventory by type.
+    number_types = ()
+    #: No emergency-services registration is demanded before purchase.
+    requires_registration = False
+    #: Places its own calls, so its numbers need no trunk of ours.
+    requires_bridge = False
 
     def __init__(self, credentials: ProviderCredentials):
         if not credentials.account_sid or not credentials.auth_token:
@@ -70,13 +79,11 @@ class TwilioProvider:
             ) from exc
 
     # --------------------------------------------------------------- numbers
-    async def search_numbers(
-        self, *, country: str, area_code: Optional[str] = None, limit: int = 20
-    ) -> list[AvailableNumber]:
-        iso = (country or "US").strip().upper()
-        params: dict[str, Any] = {"limit": min(limit, 50)}
-        if area_code:
-            params["area_code"] = area_code.strip()
+    async def search_numbers(self, query: NumberSearch) -> list[AvailableNumber]:
+        iso = (query.country or "US").strip().upper()
+        params: dict[str, Any] = {"limit": min(query.limit, 50)}
+        if query.area_code:
+            params["area_code"] = query.area_code.strip()
 
         found = await self._call(
             self._client.available_phone_numbers(iso).local.list, **params

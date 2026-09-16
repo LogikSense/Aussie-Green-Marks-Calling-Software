@@ -19,6 +19,7 @@ from app.core.errors import ProviderError, ProviderNotConfiguredError
 from app.core.phone import normalise_phone
 from app.models.enums import Attestation, Provider
 from app.providers.base import (
+    NumberSearch,
     AttestationInfo,
     AvailableNumber,
     ProviderCredentials,
@@ -36,6 +37,14 @@ ORDER_POLL_INTERVAL_SECONDS = 2.0
 
 class TelnyxProvider:
     name = Provider.TELNYX
+    #: Area code is the only inventory dimension this carrier exposes.
+    search_filters = ("country", "area_code")
+    #: This carrier does not categorise inventory by type.
+    number_types = ()
+    #: No emergency-services registration is demanded before purchase.
+    requires_registration = False
+    #: Places its own calls, so its numbers need no trunk of ours.
+    requires_bridge = False
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         key = (credentials.api_key or "").strip()
@@ -95,16 +104,14 @@ class TelnyxProvider:
             return {}
 
     # --------------------------------------------------------------- numbers
-    async def search_numbers(
-        self, *, country: str, area_code: Optional[str] = None, limit: int = 20
-    ) -> list[AvailableNumber]:
+    async def search_numbers(self, query: NumberSearch) -> list[AvailableNumber]:
         params: dict[str, Any] = {
-            "filter[country_code]": (country or "US").strip().upper(),
-            "filter[limit]": min(limit, 50),
+            "filter[country_code]": (query.country or "US").strip().upper(),
+            "filter[limit]": min(query.limit, 50),
             "filter[features][]": "voice",
         }
-        if area_code:
-            params["filter[national_destination_code]"] = area_code.strip()
+        if query.area_code:
+            params["filter[national_destination_code]"] = query.area_code.strip()
 
         payload = await self._request("GET", "/available_phone_numbers", params=params)
         results: list[AvailableNumber] = []

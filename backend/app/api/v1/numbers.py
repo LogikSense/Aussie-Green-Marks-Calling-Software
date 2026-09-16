@@ -19,18 +19,32 @@ from app.core.ratelimit import NUMBER_PURCHASE_PER_TENANT, limiter
 from app.models.enums import NumberStatus, Provider
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import User
-from app.providers.registry import configured_number_providers
+from app.providers.base import NumberSearch
+from app.providers.registry import (
+    configured_number_providers,
+    get_number_provider,
+    number_engine,
+)
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import (
     AssignNumberRequest,
     AvailableNumberOut,
+    CarrierAddressRequest,
+    CarrierCapabilitiesOut,
+    CarrierPersonRequest,
+    CarrierRegistrationOut,
+    CarrierRegistrationSelect,
     ComplaintRequest,
     NumberHealthOut,
     NumberOut,
     PurchaseNumberRequest,
     RotationResultOut,
 )
-from app.services import numbers as number_service, reputation
+from app.services import (
+    carriers as carrier_service,
+    numbers as number_service,
+    reputation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,19 +69,40 @@ def _health(scope: Scope, number: PhoneNumber) -> NumberHealthOut:
 
 def _to_out(scope: Scope, number: PhoneNumber, *, with_health: bool = True) -> NumberOut:
     out = NumberOut.model_validate(number)
+    out.bridged = bool(number.voice_engine_number_id)
     if with_health:
         out.health = _health(scope, number)
     return out
 
 
 @router.get("/providers", response_model=list[Provider])
-def list_providers() -> list[Provider]:
-    """Which number providers this deployment can actually use.
+def list_providers(scope: Scope) -> list[Provider]:
+    """Which number providers this organisation can actually use.
 
     The UI renders a tab per provider from this, so an operator is never shown
-    a tab that can only return a configuration error.
+    a tab that can only return a configuration error. Carriers whose key belongs
+    to the organisation appear only once that key is entered.
     """
-    return configured_number_providers()
+    return configured_number_providers(scope.db, scope.tenant_id)
+
+
+@router.get("/providers/{provider}/capabilities", response_model=CarrierCapabilitiesOut)
+def provider_capabilities(provider: Provider, scope: Scope) -> CarrierCapabilitiesOut:
+    """What this carrier can be asked, and what it needs first.
+
+    Read from the adapter rather than a table here, so a carrier added later
+    describes itself and this endpoint does not change.
+    """
+    engine = number_engine(provider)
+    return CarrierCapabilitiesOut(
+        provider=provider,
+        search_filters=list(engine.search_filters),
+        requires_registration=bool(engine.requires_registration),
+        registered=carrier_service.registration_for(scope.db, scope.tenant_id)
+        is not None,
+        requires_bridge=bool(engine.requires_bridge),
+        number_types=list(getattr(engine, "number_types", ())),
+    )
 
 
 @router.get("", response_model=Page[NumberOut])
@@ -100,10 +135,29 @@ async def search_available(
     provider: Provider,
     country: Annotated[str, Query(min_length=2, max_length=2)] = "US",
     area_code: Optional[str] = Query(None, max_length=8),
+    state: Optional[str] = Query(None, max_length=16),
+    city: Optional[str] = Query(None, max_length=128),
+    number_type: Optional[str] = Query(None, max_length=32),
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> list[AvailableNumberOut]:
+    """Search a carrier's inventory.
+
+    Every dimension is accepted here; which of them a given carrier honours is
+    the carrier's own business and is published by the capabilities endpoint, so
+    the interface never offers a filter that would be silently dropped.
+    """
     found = await number_service.search(
-        provider=provider, country=country.upper(), area_code=area_code, limit=limit
+        scope.db,
+        tenant_id=scope.tenant_id,
+        provider=provider,
+        query=NumberSearch(
+            country=country.upper(),
+            area_code=area_code,
+            state=state,
+            city=city,
+            number_type=number_type,
+            limit=limit,
+        ),
     )
     return [AvailableNumberOut.model_validate(item.__dict__) for item in found]
 
@@ -126,7 +180,18 @@ async def purchase_number(
         phone_number=data.phone_number,
         assigned_to_user_id=assigned_to,
         actor_user_id=scope.user_id,
+        # Carriers that demand a registered address and account holder are
+        # refused here, before money moves, rather than by the carrier.
+        registration=carrier_service.require_registration(
+            scope.db, scope.tenant_id, data.provider
+        ),
     )
+    # A number from a transport-only carrier cannot dial until the voice engine
+    # has been taught to reach it. Done now rather than left as a second step an
+    # operator has to know about — a number in the inventory that silently
+    # cannot be called from is the worst of both states.
+    if number_engine(data.provider).requires_bridge:
+        await carrier_service.bridge_number(scope.db, number=number)
     scope.commit()
     return _to_out(scope, number)
 
@@ -249,3 +314,137 @@ async def release_number(number_id: int, scope: AdminScope) -> Acknowledged:
     await number_service.release(scope.db, number=number, actor_user_id=scope.user_id)
     scope.commit()
     return Acknowledged(message=f"{number.phone_number} released back to the carrier.")
+
+
+# ============================================== carrier account registration
+#
+# Australian numbers must be registered to a service address and an account
+# holder before they can be bought: the address is what emergency services are
+# given. These routes are how an organisation provides them once, so buying a
+# number afterwards is a single click rather than a carrier rejection.
+#
+# Only identifiers are stored on this platform. The personal data itself stays
+# at the carrier, which is where the regulator expects it to be held and means
+# a breach here exposes references, not people.
+registration_router = APIRouter(prefix="/carriers", tags=["carriers"])
+
+
+@registration_router.get("/{provider}/registration", response_model=CarrierRegistrationOut)
+async def get_registration(provider: Provider, scope: AdminScope) -> CarrierRegistrationOut:
+    """What this organisation has registered with the carrier."""
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    if not hasattr(carrier, "list_addresses"):
+        raise ValidationError(f"{provider.value} does not require registration.")
+
+    current = carrier_service.registration_for(scope.db, scope.tenant_id)
+    return CarrierRegistrationOut(
+        address_id=current.address_id if current else None,
+        person_id=current.person_id if current else None,
+        addresses=await carrier.list_addresses(),
+        owners=await carrier.list_owners(),
+    )
+
+
+@registration_router.post(
+    "/{provider}/addresses", response_model=CarrierRegistrationOut, status_code=status.HTTP_201_CREATED
+)
+async def add_address(
+    provider: Provider, data: CarrierAddressRequest, scope: AdminScope
+) -> CarrierRegistrationOut:
+    """Register a service address with the carrier.
+
+    Exactly what was entered is sent; nothing is inferred. This address is given
+    to emergency services, and a guessed street or suburb is worse than a
+    missing one.
+    """
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    address_id = await carrier.create_address(data.model_dump(exclude_none=True))
+
+    row = carrier_service.settings_row(scope.db, scope.tenant_id)
+    # Selected as soon as it is created: an address nobody selected is an
+    # address that cannot be used, and there is no second step worth inventing.
+    row.crazytel_address_id = address_id
+    scope.commit()
+    logger.info(
+        "carrier_address_registered tenant_id=%s provider=%s",
+        scope.tenant_id,
+        provider.value,
+    )
+    return await get_registration(provider, scope)
+
+
+@registration_router.post(
+    "/{provider}/owners", response_model=CarrierRegistrationOut, status_code=status.HTTP_201_CREATED
+)
+async def add_owner(
+    provider: Provider, data: CarrierPersonRequest, scope: AdminScope
+) -> CarrierRegistrationOut:
+    """Register the account holder numbers are bought against."""
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    person_id = await carrier.create_person(data.model_dump(exclude_none=True))
+
+    row = carrier_service.settings_row(scope.db, scope.tenant_id)
+    row.crazytel_person_id = person_id
+    scope.commit()
+    logger.info(
+        "carrier_owner_registered tenant_id=%s provider=%s",
+        scope.tenant_id,
+        provider.value,
+    )
+    return await get_registration(provider, scope)
+
+
+@registration_router.put("/{provider}/registration", response_model=CarrierRegistrationOut)
+async def select_registration(
+    provider: Provider, data: CarrierRegistrationSelect, scope: AdminScope
+) -> CarrierRegistrationOut:
+    """Choose which registered address and holder new numbers are bought against.
+
+    Checked against what the carrier actually holds, so a stale identifier
+    cannot be selected and then fail at purchase time.
+    """
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    known_addresses = {str(item.get("id")) for item in await carrier.list_addresses()}
+    known_owners = {str(item.get("id")) for item in await carrier.list_owners()}
+
+    if data.address_id not in known_addresses:
+        raise ValidationError("That address is not registered with the carrier.")
+    if data.person_id not in known_owners:
+        raise ValidationError("That account holder is not registered with the carrier.")
+
+    row = carrier_service.settings_row(scope.db, scope.tenant_id)
+    row.crazytel_address_id = data.address_id
+    row.crazytel_person_id = data.person_id
+    scope.commit()
+    return await get_registration(provider, scope)
+
+
+@registration_router.get("/{provider}/states", response_model=list[str])
+async def list_states(
+    provider: Provider,
+    scope: SupervisorScope,
+    country: Annotated[str, Query(min_length=2, max_length=2)] = "AU",
+) -> list[str]:
+    """States the carrier currently has inventory in.
+
+    Derived from what is actually for sale rather than from a list of states
+    held here, which would offer a region the carrier has no numbers in.
+    """
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    if not hasattr(carrier, "list_states"):
+        return []
+    return await carrier.list_states(country.upper())
+
+
+@registration_router.get("/{provider}/balance", response_model=Optional[float])
+async def carrier_balance(provider: Provider, scope: AdminScope) -> Optional[float]:
+    """The organisation's credit at the carrier.
+
+    Numbers carry a setup and monthly fee the carrier debits directly, so a
+    purchase can fail for lack of carrier credit even when this platform's own
+    wallet is healthy.
+    """
+    carrier = get_number_provider(scope.db, scope.tenant_id, provider)
+    if not hasattr(carrier, "balance"):
+        return None
+    return await carrier.balance()
