@@ -274,8 +274,10 @@ class CallTransferLog(Base):
         ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     provider_call_sid: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    from_user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    #: Null when the AI agent itself handed the call off. Every other transfer
+    #: is a person's decision and records whose.
+    from_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
     to_user_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -284,6 +286,8 @@ class CallTransferLog(Base):
         ForeignKey("queues.id", ondelete="SET NULL"), nullable=True
     )
     to_phone_e164: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    #: A PBX extension or queue the call was handed to.
+    to_sip_uri: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     transfer_type: Mapped[TransferType] = mapped_column(
         enum_column(TransferType, length=32), nullable=False
     )

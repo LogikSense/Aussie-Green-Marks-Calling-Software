@@ -27,7 +27,7 @@ from app.core.errors import ValidationError
 from app.core.phone import normalise_phone
 
 if TYPE_CHECKING:  # pragma: no cover - import only for the annotation
-    from app.providers.base import VoiceSpec
+    from app.providers.base import HandoffSpec, VoiceSpec
 
 #: Used when a voice is chosen but no language is. SWML requires a language
 #: alongside a voice; every ElevenLabs multilingual model speaks this one.
@@ -75,6 +75,22 @@ def tts_identifier(value: Optional[str], *, field: str = "voice") -> str:
     if not _TTS_IDENTIFIER.match(candidate):
         raise ValidationError(f"That {field} identifier is not valid.")
     return candidate
+
+
+def sip_uri(value: Optional[str], *, field: str = "SIP address") -> str:
+    """A SIP address in the one form this platform accepts.
+
+    The full rule lives with the request schema, because that is where an
+    operator's input is first refused; this re-checks at the markup boundary so
+    a value that reached here by another route cannot carry parameters or
+    headers into a ``<Sip>`` element or a ``connect`` verb.
+    """
+    from app.schemas.models import validate_sip_uri
+
+    try:
+        return validate_sip_uri(value or "")
+    except ValueError as exc:
+        raise ValidationError(f"The {field} is not valid: {exc}") from exc
 
 
 def call_sid(value: Optional[str]) -> str:
@@ -156,6 +172,34 @@ class VoiceResponse:
         child.text = client_identity(identity)
         return self
 
+    def dial_sip(
+        self,
+        uri: str,
+        *,
+        caller_id: Optional[str] = None,
+        timeout: int = 30,
+        status_callback: Optional[str] = None,
+    ) -> "VoiceResponse":
+        """Hand the call to a SIP address — a PBX extension or queue.
+
+        ``callerId`` on a SIP dial need not be a phone number, but this platform
+        only ever has one to give, and the PBX operator wants to see who is
+        being handed to them.
+        """
+        attributes = {
+            "timeout": str(_bounded(timeout, 5, 120)),
+            "answerOnBridge": "true",
+        }
+        if caller_id:
+            attributes["callerId"] = e164(caller_id, field="caller ID")
+        dial = ET.SubElement(self._root, "Dial", attributes)
+        child = ET.SubElement(dial, "Sip")
+        child.text = sip_uri(uri, field="transfer destination")
+        if status_callback:
+            child.set("statusCallback", _https_url(status_callback))
+            child.set("statusCallbackEvent", "initiated ringing answered completed")
+        return self
+
     def dial_conference(
         self,
         name: str,
@@ -223,6 +267,7 @@ def swml_ai_agent(
     post_prompt_text: Optional[str] = None,
     context: Optional[Mapping[str, Any]] = None,
     voice: Optional["VoiceSpec"] = None,
+    handoff: Optional["HandoffSpec"] = None,
 ) -> dict:
     """SWML document running SignalWire's native AI agent.
 
@@ -246,6 +291,8 @@ def swml_ai_agent(
         ai["post_prompt_url"] = _https_url(post_prompt_url)
     if (language := swml_language(voice)) is not None:
         ai["languages"] = [language]
+    if (functions := swaig_handoff_functions(handoff)) is not None:
+        ai["SWAIG"] = {"functions": functions}
 
     steps: list[dict[str, Any]] = []
     if context:
@@ -277,6 +324,64 @@ def swml_language(voice: Optional["VoiceSpec"]) -> Optional[dict]:
     if not _LANGUAGE_TAG.match(tag):
         raise ValidationError(f"{tag} is not a valid language tag.")
     return {"name": tag, "code": tag, "voice": spoken}
+
+
+#: SWAIG function names: the model calls these by name, so they are derived
+#: from the operator's label deterministically and kept to what the engine
+#: accepts.
+_FUNCTION_NAME = re.compile(r"[^a-z0-9]+")
+
+
+def swaig_function_name(label: str) -> str:
+    slug = _FUNCTION_NAME.sub("_", label.strip().lower()).strip("_")[:40]
+    return f"hand_off_to_{slug or 'person'}"
+
+
+def swaig_handoff_functions(handoff: Optional["HandoffSpec"]) -> Optional[list[dict]]:
+    """One SWAIG function per destination, each carrying its own transfer.
+
+    The transfer is an inline SWML ``connect`` inside ``data_map.output``, so
+    no webhook is needed and the destination cannot be altered on the way: it
+    is exactly what was saved. A single function with a destination parameter
+    would need the model to reproduce a SIP address verbatim, and models do
+    not do that reliably; a function per destination means the model chooses
+    a *name* and the address is ours.
+    """
+    if handoff is None or not handoff.destinations:
+        return None
+
+    functions: list[dict] = []
+    for destination in handoff.destinations:
+        if destination.is_sip:
+            target = sip_uri(destination.target, field="hand-off destination")
+        else:
+            target = e164(destination.target, field="hand-off destination")
+        spoken = (destination.message or "").strip() or (
+            f"One moment, I'll put you through to {destination.label}."
+        )
+        functions.append(
+            {
+                "function": swaig_function_name(destination.label),
+                "description": destination.description[:500],
+                "parameters": {"type": "object", "properties": {}},
+                "fillers": {"en": [spoken[:300]]},
+                "data_map": {
+                    "output": {
+                        "response": f"Transferring the caller to {destination.label}.",
+                        "action": [
+                            {
+                                "SWML": {
+                                    "version": "1.0.0",
+                                    "sections": {"main": [{"connect": {"to": target}}]},
+                                }
+                            },
+                            {"stop": True},
+                        ],
+                    }
+                },
+            }
+        )
+    return functions
 
 
 def swml_message(text: str) -> dict:

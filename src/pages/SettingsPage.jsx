@@ -10,6 +10,7 @@ import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import CarrierRegistration from '../components/carrier/CarrierRegistration';
 import VoicePicker from '../components/voice/VoicePicker';
+import HandoffEditor, { handoffComplete, handoffPayload } from '../components/handoff/HandoffEditor';
 import {
   Badge,
   Button,
@@ -68,6 +69,7 @@ export default function SettingsPage() {
         auto_rotation_enabled: query.data.auto_rotation_enabled,
         min_health_threshold: query.data.min_health_threshold,
         voice_settings: query.data.voice_settings || null,
+        handoff_settings: query.data.handoff_settings || null,
       });
     }
   }, [query.data, form]);
@@ -76,8 +78,13 @@ export default function SettingsPage() {
   // is never overwritten with its own mask.
   const [secrets, setSecrets] = useState({});
 
+  const engines = useQuery(({ signal }) => settingsApi.engines({ signal }));
+  const strictestEngine = (engines.data || []).find(
+    (item) => (query.data?.available_voice_providers || []).includes(item.provider) && !item.supports_warm_handoff,
+  );
+
   const save = useMutation(
-    () => settingsApi.update({ ...form, ...secrets }),
+    () => settingsApi.update({ ...form, ...secrets, handoff_settings: handoffPayload(form.handoff_settings) }),
     {
       onSuccess: () => {
         setSecrets({});
@@ -269,6 +276,27 @@ export default function SettingsPage() {
             <p className="text-sm text-muted-foreground">
               No voice catalogue is available yet. Add an ElevenLabs key above, or
               ask an administrator to configure a platform key, to choose a voice.
+            </p>
+          )}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Hand off to a person"
+          description="Where your agents may transfer a call, unless a campaign chooses otherwise."
+        />
+        <div className="space-y-4 p-6">
+          <HandoffEditor
+            provider={strictestEngine?.provider || form.voice_ai_provider}
+            supportsWarm={!strictestEngine}
+            value={form.handoff_settings}
+            disabled={!canEdit}
+            onChange={(handoff) => setForm({ ...form, handoff_settings: handoff })}
+          />
+          {form.handoff_settings && !handoffComplete(form.handoff_settings) && (
+            <p className="text-xs text-muted-foreground">
+              Each destination needs a name, an address and a description of when to use it.
             </p>
           )}
         </div>

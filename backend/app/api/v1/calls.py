@@ -25,6 +25,7 @@ from app.services import (
     calls as call_service,
     contacts as contact_service,
     dialer,
+    handoffs as handoff_service,
     voices as voice_service,
 )
 
@@ -260,4 +261,5 @@ def _resolve_agent(
         # A manual call belongs to no campaign, so the organisation default is
         # the only voice there is to fall back to.
         voice=voice_service.resolve_for_tenant(scope.db, scope.tenant_id),
+        handoff=handoff_service.resolve_for_tenant(scope.db, scope.tenant_id),
     )

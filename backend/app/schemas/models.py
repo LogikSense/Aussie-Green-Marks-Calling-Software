@@ -14,12 +14,13 @@ Two rules run through all of it:
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.models.enums import (
     Attestation,
@@ -37,6 +38,7 @@ from app.models.enums import (
     TransactionStatus,
     TransactionType,
 )
+from app.core.phone import normalise_phone
 from app.schemas.common import Schema
 
 #: Voice and model identifiers, and the language tags that travel with them.
@@ -44,6 +46,50 @@ from app.schemas.common import Schema
 #: refused, before it reaches a provider adapter.
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
+#: ``sip:user@host[:port]`` and nothing else. The user part is what a PBX
+#: routes on (an extension, a queue name); the host is a name or an address.
+_SIP_URI = re.compile(
+    r"^(?P<scheme>sips?):(?P<user>[A-Za-z0-9._+~*'()-]{1,64})@"
+    r"(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+    r"|\d{1,3}(?:\.\d{1,3}){3})(?::(?P<port>\d{1,5}))?$",
+    re.IGNORECASE,
+)
+
+
+def validate_sip_uri(value: str) -> str:
+    """Accept a plain SIP address a cloud voice engine can actually reach.
+
+    Rejects parameters and headers (``;transport=``, ``?X-Header=``): they are
+    valid SIP, but a hand-off target is chosen by an operator and read by a
+    model, and neither should be able to smuggle signalling to the far end.
+    Rejects private and loopback addresses outright — the engines placing
+    these calls live on the public internet, so such a target can never
+    connect, and saying so now beats a campaign that fails on every hand-off.
+    """
+    match = _SIP_URI.match(value.strip())
+    if match is None:
+        raise ValueError(
+            "A SIP target must look like sip:2001@pbx.example.com — no spaces, "
+            "parameters or headers."
+        )
+    host, port = match.group("host"), match.group("port")
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError("The SIP port must be between 1 and 65535.")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_private or address.is_loopback or address.is_link_local
+        or address.is_reserved or address.is_multicast
+    ):
+        raise ValueError(
+            f"{host} is a private address. The voice engine dials from the public "
+            "internet, so the PBX must be reachable by a public name or address."
+        )
+    return f"{match.group('scheme').lower()}:{match.group('user')}@{host.lower()}" + (
+        f":{port}" if port else ""
+    )
 
 # =============================================================== auth
 class RegisterRequest(Schema):
@@ -192,6 +238,65 @@ def _at_least_one_day(value: Optional[list[int]]) -> Optional[list[int]]:
     return sorted(set(value))
 
 
+class HandoffDestination(Schema):
+    """A person, extension or queue the agent may hand a call to.
+
+    The target is a SIP URI — how a PBX extension or queue is addressed — or an
+    E.164 number. Only the plain ``sip:user@host`` form is accepted: URI
+    parameters and embedded headers are legitimate SIP, but here they would let
+    a destination carry instructions to the far end that nobody reviewed, and
+    no PBX hand-off needs them.
+    """
+
+    label: Annotated[str, Field(min_length=1, max_length=64)]
+    target: Annotated[str, Field(min_length=4, max_length=255)]
+    #: Read by the agent to decide when to hand off. Written for the model.
+    description: Annotated[str, Field(min_length=8, max_length=500)]
+    warm: bool = False
+    message: Optional[Annotated[str, Field(max_length=300)]] = None
+
+    @field_validator("target")
+    @classmethod
+    def _sip_or_number(cls, value: str) -> str:
+        candidate = value.strip()
+        if candidate.lower().startswith(("sip:", "sips:")):
+            return validate_sip_uri(candidate)
+        parsed = normalise_phone(candidate)
+        if not parsed.is_valid or not parsed.e164:
+            raise ValueError(
+                "A hand-off target must be a SIP URI such as sip:2001@pbx.example.com "
+                "or a valid phone number."
+            )
+        return parsed.e164
+
+    @field_validator("label", "description", "message")
+    @classmethod
+    def _trimmed(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() if isinstance(value, str) else value
+
+
+class HandoffSettings(Schema):
+    """Where an agent may hand calls to a person.
+
+    One definition serves the organisation default and every campaign, so the
+    fallback between them is a plain ``or``. Labels are unique within a set
+    because the engine exposes them to the model as the names it chooses by.
+    """
+
+    destinations: Annotated[list[HandoffDestination], Field(min_length=1, max_length=8)]
+
+    @field_validator("destinations")
+    @classmethod
+    def _distinct_labels(cls, value: list[HandoffDestination]) -> list[HandoffDestination]:
+        seen: set[str] = set()
+        for destination in value:
+            key = destination.label.lower()
+            if key in seen:
+                raise ValueError(f"Two hand-off destinations are both called {destination.label!r}.")
+            seen.add(key)
+        return value
+
+
 # =============================================================== voices
 class VoiceSettings(Schema):
     """An ElevenLabs voice choice, with the tuning the engine should apply.
@@ -274,6 +379,19 @@ class VoiceLanguageOut(Schema):
     name: str
 
 
+class EngineCapabilitiesOut(Schema):
+    """What a voice engine can be asked to do, read from its adapter.
+
+    Published so the interface can disable a control — with the reason — for an
+    engine that cannot honour it, instead of allowing it and having the server
+    refuse the save.
+    """
+
+    provider: Provider
+    supports_custom_voices: bool
+    supports_warm_handoff: bool
+
+
 class VoiceModelOut(Schema):
     model_id: str
     name: str
@@ -294,6 +412,9 @@ class CampaignCreateRequest(Schema):
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
     #: Omitted falls back to the organisation's default voice.
     voice_settings: Optional[VoiceSettings] = None
+    #: Where the agent may hand the call to a person. Omitted falls back to the
+    #: organisation default; no default means the agent cannot hand off.
+    handoff_settings: Optional[HandoffSettings] = None
 
     max_concurrent_calls: Annotated[int, Field(ge=1, le=200)] = 5
     calls_per_minute: Annotated[int, Field(ge=1, le=600)] = 20
@@ -333,6 +454,8 @@ class CampaignUpdateRequest(Schema):
     #: Send null to clear the campaign's own voice and fall back to the
     #: organisation default; omit to leave it as it is.
     voice_settings: Optional[VoiceSettings] = None
+    #: Same null-clears / omit-keeps rule as voice_settings.
+    handoff_settings: Optional[HandoffSettings] = None
     max_concurrent_calls: Optional[Annotated[int, Field(ge=1, le=200)]] = None
     calls_per_minute: Optional[Annotated[int, Field(ge=1, le=600)]] = None
     max_attempts: Optional[Annotated[int, Field(ge=1, le=10)]] = None
@@ -371,6 +494,8 @@ class CampaignOut(Schema):
     agent_prompt: Optional[str]
     #: Null means this campaign speaks with the organisation's default voice.
     voice_settings: Optional[VoiceSettings] = None
+    #: Null means the organisation default applies, if there is one.
+    handoff_settings: Optional[HandoffSettings] = None
     max_concurrent_calls: int
     calls_per_minute: int
     max_attempts: int
@@ -633,6 +758,8 @@ class TenantSettingsOut(Schema):
     #: The organisation-wide default voice, used by any campaign that does not
     #: choose its own.
     voice_settings: Optional[VoiceSettings] = None
+    #: The organisation-wide hand-off destinations, likewise.
+    handoff_settings: Optional[HandoffSettings] = None
 
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
@@ -668,6 +795,8 @@ class TenantSettingsUpdate(Schema):
     min_health_threshold: Optional[Annotated[int, Field(ge=0, le=100)]] = None
     #: Send null to clear the organisation default voice.
     voice_settings: Optional[VoiceSettings] = None
+    #: Send null to clear the organisation hand-off destinations.
+    handoff_settings: Optional[HandoffSettings] = None
 
     # Write-only. Omit to leave unchanged; send "" to clear.
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
@@ -734,10 +863,29 @@ class SupervisionOut(Schema):
 
 
 class TransferRequest(Schema):
+    """Exactly one of a colleague, a number, or a SIP address."""
+
     call_id: int
     target_user_id: Optional[int] = None
     target_phone: Optional[Annotated[str, Field(max_length=64)]] = None
+    #: A PBX extension or queue, e.g. sip:2001@pbx.example.com.
+    target_sip_uri: Optional[Annotated[str, Field(max_length=255)]] = None
     notes: Optional[Annotated[str, Field(max_length=2000)]] = None
+
+    @field_validator("target_sip_uri")
+    @classmethod
+    def _sip_shape(cls, value: Optional[str]) -> Optional[str]:
+        return validate_sip_uri(value) if value and value.strip() else None
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "TransferRequest":
+        chosen = [
+            item for item in (self.target_user_id, self.target_phone, self.target_sip_uri)
+            if item not in (None, "")
+        ]
+        if len(chosen) != 1:
+            raise ValueError("Choose exactly one of a colleague, a number, or a SIP address.")
+        return self
 
 
 class WarmTransferActionRequest(Schema):

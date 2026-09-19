@@ -18,12 +18,22 @@ from app.core.http import validate_url
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
 from app.models.enums import Provider
 from app.models.tenancy import TenantSettings
-from app.providers.registry import configured_number_providers, configured_voice_providers
+from app.providers.registry import (
+    VOICE_ENGINES,
+    configured_number_providers,
+    configured_voice_providers,
+)
 from app.schemas.common import Acknowledged
-from app.schemas.models import TenantSettingsOut, TenantSettingsUpdate, VoiceSettings
+from app.schemas.models import (
+    EngineCapabilitiesOut,
+    TenantSettingsOut,
+    TenantSettingsUpdate,
+    VoiceSettings,
+)
 from app.services import (
     carriers as carrier_service,
     chatwoot as chatwoot_service,
+    handoffs as handoff_service,
     voices as voice_service,
 )
 
@@ -54,6 +64,7 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         auto_rotation_enabled=row.auto_rotation_enabled,
         min_health_threshold=row.min_health_threshold,
         voice_settings=row.voice_settings,
+        handoff_settings=row.handoff_settings,
         vapi_api_key_masked=mask_secret(decrypt_secret(row.vapi_api_key)),
         elevenlabs_api_key_masked=mask_secret(decrypt_secret(row.elevenlabs_api_key)),
         crazytel_api_key_masked=mask_secret(decrypt_secret(row.crazytel_api_key)),
@@ -83,16 +94,49 @@ async def _checked_default_voice(
     if choice is None:
         return None
 
+    await voice_service.validate(
+        scope.db, scope.tenant_id, provider=_strictest_engine(scope, row), choice=choice
+    )
+    return choice.model_dump(exclude_none=True)
+
+
+def _strictest_engine(scope: AdminScope, row: TenantSettings) -> Provider:
+    """The engine an organisation-wide default must satisfy.
+
+    A default has to be usable by every engine the organisation dials with, so
+    it is checked against the least capable one — otherwise switching a
+    campaign between engines would silently inherit something the new engine
+    cannot do.
+    """
     engines = configured_voice_providers(scope.db, scope.tenant_id) or [
         Provider(row.voice_ai_provider) if row.voice_ai_provider else Provider.SIGNALWIRE
     ]
-    strictest = min(
-        engines, key=lambda engine: voice_service.supports_custom_voices(engine)
+    return min(
+        engines,
+        key=lambda engine: (
+            voice_service.supports_custom_voices(engine),
+            handoff_service.supports_warm_handoff(engine),
+        ),
     )
-    await voice_service.validate(
-        scope.db, scope.tenant_id, provider=strictest, choice=choice
-    )
-    return choice.model_dump(exclude_none=True)
+
+
+@router.get("/engines", response_model=list[EngineCapabilitiesOut])
+def list_engines(scope: Scope) -> list[EngineCapabilitiesOut]:
+    """Every voice engine this platform knows, with what each can do.
+
+    Read from the adapter classes rather than a table, so an engine added
+    later describes itself here without this endpoint changing. Listed
+    regardless of whether the organisation has configured the engine — the
+    interface needs the answer while a campaign is still being set up.
+    """
+    return [
+        EngineCapabilitiesOut(
+            provider=provider,
+            supports_custom_voices=bool(engine.supports_custom_voices),
+            supports_warm_handoff=bool(engine.supports_warm_handoff),
+        )
+        for provider, engine in VOICE_ENGINES.items()
+    ]
 
 
 @router.get("", response_model=TenantSettingsOut)
@@ -142,6 +186,18 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
     if "voice_settings" in payload:
         payload.pop("voice_settings")
         row.voice_settings = await _checked_default_voice(scope, row, data.voice_settings)
+
+    if "handoff_settings" in payload:
+        payload.pop("handoff_settings")
+        row.handoff_settings = (
+            handoff_service.validate(
+                provider=_strictest_engine(scope, row), choice=data.handoff_settings
+            ).model_dump(exclude_none=True)
+            if data.handoff_settings is not None
+            else None
+        )
+        scope.db.flush()
+        await handoff_service.sync_engine_for_tenant(scope.db, scope.tenant_id)
 
     for field in (
         "vapi_api_key",
