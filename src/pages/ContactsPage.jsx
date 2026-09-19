@@ -4,6 +4,8 @@ import { AlertTriangle, Plus, Search, Trash2, Upload, Users } from 'lucide-react
 import { contacts as contactsApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
+import { ContactHistory, ContactNotes } from '../components/contacts/ContactPanels';
+import { cn } from '../lib/utils';
 import {
   Badge,
   Button,
@@ -249,7 +251,14 @@ export default function ContactsPage() {
   );
 }
 
+const CONTACT_TABS = [
+  { key: 'details', label: 'Details' },
+  { key: 'history', label: 'History' },
+  { key: 'notes', label: 'Notes' },
+];
+
 function EditContactDialog({ contact, onClose, onSaved }) {
+  const [tab, setTab] = useState('details');
   // The form holds only what the operator has typed; untouched fields are not
   // sent, so an edit to a name cannot re-parse (and re-classify) the phone.
   const [form, setForm] = useState({});
@@ -284,10 +293,15 @@ function EditContactDialog({ contact, onClose, onSaved }) {
     <Dialog
       open={Boolean(contact)}
       onClose={close}
+      size="lg"
       title={`${contact.first_name} ${contact.last_name}`.trim() || 'Edit contact'}
       description={contact.external_id}
       footer={
-        result ? (
+        tab !== 'details' ? (
+          <Button variant="outline" onClick={close}>
+            Close
+          </Button>
+        ) : result ? (
           <Button onClick={close}>Done</Button>
         ) : (
           <>
@@ -305,7 +319,31 @@ function EditContactDialog({ contact, onClose, onSaved }) {
         )
       }
     >
-      {result ? (
+      <div className="mb-4 flex gap-1 border-b border-border" role="tablist">
+        {CONTACT_TABS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            onClick={() => setTab(item.key)}
+            className={cn(
+              '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+              tab === item.key
+                ? 'border-primary font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'history' ? (
+        <ContactHistory contactId={contact.id} />
+      ) : tab === 'notes' ? (
+        <ContactNotes contactId={contact.id} />
+      ) : result ? (
         <div className="space-y-3 text-sm">
           <p className="font-medium">Contact updated.</p>
           {result.phone_e164 ? (

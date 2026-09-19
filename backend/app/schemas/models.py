@@ -195,6 +195,57 @@ class ContactCreateRequest(Schema):
     timezone: Optional[Annotated[str, Field(max_length=64)]] = None
 
 
+class NoteOut(Schema):
+    id: int
+    body: str
+    author_user_id: Optional[int]
+    #: Resolved at read time; a note outlives a deactivated author.
+    author_name: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class NoteCreateRequest(Schema):
+    body: Annotated[str, Field(min_length=1, max_length=5000)]
+
+    @field_validator("body")
+    @classmethod
+    def _trimmed(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A note needs some text.")
+        return value
+
+
+class ContactHistoryItemOut(Schema):
+    """One thing that happened with a contact, whatever kind of thing.
+
+    A single flat shape rather than one class per kind: the timeline renders
+    them in one list, ordered by ``at``, and the optional fields are exactly
+    those the kind carries. ``kind`` is what the interface switches on.
+    """
+
+    kind: str  # "call" | "handoff" | "note"
+    at: datetime
+    # call
+    call_id: Optional[int] = None
+    direction: Optional[CallDirection] = None
+    outcome: Optional[CallOutcome] = None
+    outcome_label: Optional[str] = None
+    status: Optional[CallStatus] = None
+    duration_seconds: Optional[int] = None
+    has_recording: bool = False
+    has_transcript: bool = False
+    summary: Optional[str] = None
+    # handoff
+    transfer_type: Optional[str] = None
+    transfer_target: Optional[str] = None
+    transfer_by_agent: bool = False
+    # note
+    note_id: Optional[int] = None
+    body: Optional[str] = None
+    author_name: Optional[str] = None
+
+
 class ContactUpdateRequest(Schema):
     """Change a contact. Every field optional; omitted fields are untouched.
 

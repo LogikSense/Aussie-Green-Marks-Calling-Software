@@ -27,12 +27,18 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 from sqlalchemy import func, select
-from sqlalchemy import select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from app.core.errors import ValidationError
+from app.core.errors import PermissionDeniedError
 from app.core.phone import normalise_phone
-from app.models.crm import Customer, Suppression
+from app.models.calling import Call
+from app.models.crm import Customer, CustomerNote, Suppression
+from app.models.enums import Role
+from app.models.telephony import CallTransferLog
+from app.models.tenancy import User
+from app.providers.outcomes import describe
 from app.models.enums import SuppressionReason
 from app.models.telephony import PhoneNumber
 
@@ -355,6 +361,151 @@ def find_or_create_by_phone(db: Session, *, tenant_id: int, phone_e164: str) -> 
     db.add(customer)
     db.flush()
     return customer
+
+
+# ---------------------------------------------------------------- notes
+def add_note(db: Session, *, customer: Customer, author_user_id: int, body: str) -> CustomerNote:
+    note = CustomerNote(
+        tenant_id=customer.tenant_id,
+        customer_id=customer.id,
+        author_user_id=author_user_id,
+        body=body,
+    )
+    db.add(note)
+    db.flush()
+    return note
+
+
+def delete_note(db: Session, *, note: CustomerNote, actor: User) -> None:
+    """A note is removed by whoever wrote it, or by an administrator."""
+    if note.author_user_id != actor.id and actor.role is not Role.ADMIN:
+        raise PermissionDeniedError("Only the author or an administrator can remove a note.")
+    db.delete(note)
+    db.flush()
+
+
+# -------------------------------------------------------------- history
+@dataclass(frozen=True)
+class HistoryPage:
+    items: list[dict]
+    total: int
+
+
+def history(
+    db: Session, *, tenant_id: int, customer: Customer, limit: int, offset: int
+) -> HistoryPage:
+    """Everything that happened with this contact, newest first.
+
+    Calls, hand-offs and notes come from three tables. They are paged as one
+    list by a ``UNION ALL`` over (kind, id, at) — so the page is a page of the
+    merged timeline, not three separately paged lists stitched in memory —
+    and only the rows on the page are hydrated. Inbox conversations are not
+    included: they live at Chatwoot and are fetched live, so they cannot be
+    paged with stored rows without a store of our own.
+    """
+    call_rows = select(
+        literal("call").label("kind"), Call.id.label("id"), Call.created_at.label("at")
+    ).where(Call.tenant_id == tenant_id, Call.customer_id == customer.id)
+
+    handoff_rows = (
+        select(
+            literal("handoff").label("kind"),
+            CallTransferLog.id.label("id"),
+            CallTransferLog.created_at.label("at"),
+        )
+        .join(Call, Call.provider_call_id == CallTransferLog.provider_call_sid)
+        .where(
+            CallTransferLog.tenant_id == tenant_id,
+            Call.tenant_id == tenant_id,
+            Call.customer_id == customer.id,
+        )
+    )
+
+    note_rows = select(
+        literal("note").label("kind"),
+        CustomerNote.id.label("id"),
+        CustomerNote.created_at.label("at"),
+    ).where(CustomerNote.tenant_id == tenant_id, CustomerNote.customer_id == customer.id)
+
+    timeline = union_all(call_rows, handoff_rows, note_rows).subquery("timeline")
+    total = db.execute(select(func.count()).select_from(timeline)).scalar_one()
+    page = db.execute(
+        select(timeline.c.kind, timeline.c.id, timeline.c.at)
+        .order_by(timeline.c.at.desc(), timeline.c.kind, timeline.c.id.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+
+    ids: dict[str, list[int]] = {"call": [], "handoff": [], "note": []}
+    for kind, row_id, _at in page:
+        ids[kind].append(row_id)
+
+    calls = {
+        row.id: row
+        for row in db.execute(select(Call).where(Call.id.in_(ids["call"]))).scalars()
+    } if ids["call"] else {}
+    handoffs = {
+        row.id: row
+        for row in db.execute(
+            select(CallTransferLog).where(CallTransferLog.id.in_(ids["handoff"]))
+        ).scalars()
+    } if ids["handoff"] else {}
+    notes = {
+        row.id: row
+        for row in db.execute(select(CustomerNote).where(CustomerNote.id.in_(ids["note"]))).scalars()
+    } if ids["note"] else {}
+
+    author_ids = {note.author_user_id for note in notes.values() if note.author_user_id}
+    authors = {
+        user.id: user.full_name or user.email
+        for user in db.execute(select(User).where(User.id.in_(author_ids))).scalars()
+    } if author_ids else {}
+
+    items: list[dict] = []
+    for kind, row_id, at in page:
+        if kind == "call" and row_id in calls:
+            call = calls[row_id]
+            items.append(
+                {
+                    "kind": "call",
+                    "at": at,
+                    "call_id": call.id,
+                    "direction": call.direction,
+                    "outcome": call.outcome,
+                    "outcome_label": describe(
+                        call.provider_ended_reason, duration_seconds=call.duration_seconds
+                    ) if call.outcome else None,
+                    "status": call.status,
+                    "duration_seconds": call.duration_seconds,
+                    "has_recording": bool(call.recording_url),
+                    "has_transcript": bool(call.transcript),
+                    "summary": call.summary,
+                }
+            )
+        elif kind == "handoff" and row_id in handoffs:
+            transfer = handoffs[row_id]
+            items.append(
+                {
+                    "kind": "handoff",
+                    "at": at,
+                    "transfer_type": transfer.transfer_type.value,
+                    "transfer_target": transfer.to_sip_uri or transfer.to_phone_e164
+                    or (f"user:{transfer.to_user_id}" if transfer.to_user_id else None),
+                    "transfer_by_agent": transfer.from_user_id is None,
+                }
+            )
+        elif kind == "note" and row_id in notes:
+            note = notes[row_id]
+            items.append(
+                {
+                    "kind": "note",
+                    "at": at,
+                    "note_id": note.id,
+                    "body": note.body,
+                    "author_name": authors.get(note.author_user_id),
+                }
+            )
+    return HistoryPage(items=items, total=total)
 
 
 def suppress(

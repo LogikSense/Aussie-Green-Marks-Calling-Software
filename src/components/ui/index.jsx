@@ -377,7 +377,7 @@ export function Pagination({ total, limit, offset, onNext, onPrevious }) {
 }
 
 // -------------------------------------------------------------------- dialog
-export function Dialog({ open, onClose, title, description, children, footer }) {
+export function Dialog({ open, onClose, title, description, children, footer, size = 'md' }) {
   React.useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event) => {
@@ -406,7 +406,10 @@ export function Dialog({ open, onClose, title, description, children, footer }) 
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden"
+        className={cn(
+          'relative z-10 flex max-h-[90vh] w-full flex-col overflow-hidden',
+          size === 'lg' ? 'max-w-3xl' : 'max-w-lg',
+        )}
       >
         <CardHeader title={title} description={description} />
         <div className="flex-1 overflow-y-auto px-6 py-4">{children}</div>

@@ -8,7 +8,7 @@ from app.db.base import Base
 from app.models.auth import ApiKey, PasswordResetToken, RefreshToken
 from app.models.billing import Transaction, Wallet
 from app.models.calling import Call, Campaign, CampaignLead
-from app.models.crm import Customer, Suppression
+from app.models.crm import Customer, CustomerNote, Suppression
 from app.models.enums import (
     Attestation,
     CallDirection,
@@ -55,6 +55,7 @@ __all__ = [
     "ApiKey",
     # crm
     "Customer",
+    "CustomerNote",
     "Suppression",
     # calling
     "Campaign",

@@ -29,7 +29,7 @@ vi.mock('../api/endpoints', () => ({
   settings: { get: vi.fn(), update: vi.fn(), engines: vi.fn() },
   apiKeys: { list: vi.fn(), create: vi.fn(), revoke: vi.fn() },
   stats: { overview: vi.fn(), callSeries: vi.fn(), outcomes: vi.fn(), agents: vi.fn() },
-  supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn() },
+  supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn(), blindTransfer: vi.fn(), warmTransfer: vi.fn(), completeWarmTransfer: vi.fn() },
   inbox: { conversations: vi.fn(), messages: vi.fn(), send: vi.fn() },
   voices: { list: vi.fn(), models: vi.fn() },
   telephony: { token: vi.fn(), callerIds: vi.fn() },

@@ -14,17 +14,21 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy import func, or_, select
 
 from app.core.deps import AdminScope, Scope
-from app.core.errors import ConflictError, ValidationError
+from app.core.errors import NotFoundError, ConflictError, ValidationError
 from app.core.phone import normalise_phone
 from app.core.ratelimit import Limit, limiter
-from app.models.crm import Customer, Suppression
+from app.models.crm import Customer, CustomerNote, Suppression
+from app.models.tenancy import User
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import (
     ContactCreateRequest,
+    ContactHistoryItemOut,
     ContactUpdateRequest,
     ContactDetailOut,
     ContactOut,
     ImportReportOut,
+    NoteCreateRequest,
+    NoteOut,
     SuppressionCreateRequest,
     SuppressionOut,
 )
@@ -170,6 +174,66 @@ def update_contact(
     detail = ContactDetailOut.model_validate(customer)
     detail.unreachable_reason = unreachable
     return detail
+
+
+@router.get("/{contact_id}/history", response_model=Page[ContactHistoryItemOut])
+def contact_history(
+    contact_id: int, scope: Scope, params: Annotated[PageParams, Depends()]
+) -> Page[ContactHistoryItemOut]:
+    """Calls, hand-offs and notes for one contact, newest first, as one list."""
+    customer = scope.get(Customer, contact_id, label="Contact")
+    result = contact_service.history(
+        scope.db, tenant_id=scope.tenant_id, customer=customer,
+        limit=params.limit, offset=params.offset,
+    )
+    return Page.of(
+        [ContactHistoryItemOut.model_validate(item) for item in result.items],
+        total=result.total,
+        params=params,
+    )
+
+
+@router.get("/{contact_id}/notes", response_model=Page[NoteOut])
+def list_notes(
+    contact_id: int, scope: Scope, params: Annotated[PageParams, Depends()]
+) -> Page[NoteOut]:
+    customer = scope.get(Customer, contact_id, label="Contact")
+    query = scope.query(CustomerNote).where(CustomerNote.customer_id == customer.id)
+    total = scope.db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    rows = scope.db.execute(
+        query.order_by(CustomerNote.created_at.desc(), CustomerNote.id.desc())
+        .offset(params.offset).limit(params.limit)
+    ).scalars().all()
+    return Page.of([_note_out(scope, note) for note in rows], total=total, params=params)
+
+
+@router.post("/{contact_id}/notes", response_model=NoteOut, status_code=status.HTTP_201_CREATED)
+def add_note(contact_id: int, data: NoteCreateRequest, scope: Scope) -> NoteOut:
+    customer = scope.get(Customer, contact_id, label="Contact")
+    note = contact_service.add_note(
+        scope.db, customer=customer, author_user_id=scope.user_id, body=data.body
+    )
+    scope.commit()
+    return _note_out(scope, note)
+
+
+@router.delete("/{contact_id}/notes/{note_id}", response_model=Acknowledged)
+def delete_note(contact_id: int, note_id: int, scope: Scope) -> Acknowledged:
+    customer = scope.get(Customer, contact_id, label="Contact")
+    note = scope.get(CustomerNote, note_id, label="Note")
+    if note.customer_id != customer.id:
+        raise NotFoundError("Note not found.")
+    contact_service.delete_note(scope.db, note=note, actor=scope.user)
+    scope.commit()
+    return Acknowledged(message="Note removed.")
+
+
+def _note_out(scope: Scope, note: CustomerNote) -> NoteOut:
+    out = NoteOut.model_validate(note)
+    if note.author_user_id:
+        author = scope.db.get(User, note.author_user_id)
+        out.author_name = (author.full_name or author.email) if author else None
+    return out
 
 
 @router.post("/import", response_model=ImportReportOut)
