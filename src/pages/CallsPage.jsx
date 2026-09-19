@@ -27,6 +27,7 @@ import {
   formatDuration,
   formatNumber,
   formatPhone,
+  CALL_DIRECTION_LABELS,
   labelFor,
 } from '../lib/format';
 
@@ -36,6 +37,7 @@ export default function CallsPage() {
   const page = usePagination(25);
   const [search, setSearch] = useState('');
   const [outcome, setOutcome] = useState('');
+  const [direction, setDirection] = useState('');
   const debouncedSearch = useDebounced(search);
 
   const query = useQuery(
@@ -46,10 +48,11 @@ export default function CallsPage() {
           offset: page.offset,
           search: debouncedSearch || undefined,
           outcome: outcome || undefined,
+          direction: direction || undefined,
         },
         { signal },
       ),
-    { deps: [page.limit, page.offset, debouncedSearch, outcome], pollMs: 15_000 },
+    { deps: [page.limit, page.offset, debouncedSearch, outcome, direction], pollMs: 15_000 },
   );
 
   const rows = query.data?.items || [];
@@ -80,6 +83,22 @@ export default function CallsPage() {
                 />
               </div>
               <Select
+                value={direction}
+                onChange={(event) => {
+                  setDirection(event.target.value);
+                  page.reset();
+                }}
+                aria-label="Filter by direction"
+                className="w-auto"
+              >
+                <option value="">All calls</option>
+                {Object.entries(CALL_DIRECTION_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+              <Select
                 value={outcome}
                 onChange={(event) => {
                   setOutcome(event.target.value);
@@ -109,6 +128,15 @@ export default function CallsPage() {
           <>
             <DataTable
               columns={[
+                {
+                  key: 'direction',
+                  header: '',
+                  render: (call) => (
+                    <Badge tone={call.direction === 'inbound' ? 'info' : 'neutral'}>
+                      {labelFor(CALL_DIRECTION_LABELS, call.direction)}
+                    </Badge>
+                  ),
+                },
                 {
                   key: 'to_number',
                   header: 'Called',

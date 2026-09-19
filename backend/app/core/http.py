@@ -101,6 +101,22 @@ def _resolve(host: str) -> list[str]:
     return sorted({info[4][0] for info in infos})
 
 
+def public_ipv4_addresses(host: str) -> list[str]:
+    """The public IPv4 addresses a hostname resolves to.
+
+    Used where a peer needs numeric addresses rather than a name — a voice
+    engine's inbound SIP gateway, which matches incoming INVITEs by source IP.
+    Private results are dropped: a carrier whose SIP host resolved to private
+    space could never reach a cloud engine, and offering the address would
+    only produce a gateway that never matches.
+    """
+    return [
+        address
+        for address in _resolve(host)
+        if ":" not in address and _is_public_address(address)
+    ]
+
+
 def validate_url(raw_url: str) -> str:
     """Check a tenant-supplied URL, returning it normalised.
 

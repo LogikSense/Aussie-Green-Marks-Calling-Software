@@ -45,6 +45,8 @@ class TelnyxProvider:
     requires_registration = False
     #: Places its own calls, so its numbers need no trunk of ours.
     requires_bridge = False
+    #: Cannot run the agent; an AI inbound policy needs another carrier.
+    hosts_inbound_agent = False
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         key = (credentials.api_key or "").strip()

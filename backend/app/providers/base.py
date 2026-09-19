@@ -355,6 +355,11 @@ class NumberProvider(Protocol):
     #: coincide for Crazytel but are different facts, and a carrier could
     #: demand a registered address while still placing its own calls.
     requires_bridge: bool
+    #: True when this carrier's own network can run the AI agent on an inbound
+    #: call (SignalWire answers with SWML). A carrier that cannot needs the
+    #: number bridged to a voice engine before the agent can answer, and the
+    #: inbound policy is refused otherwise — with the reason.
+    hosts_inbound_agent: bool
     #: True when buying a number requires a registered service address and
     #: account holder first. Australian carriers do — the address is what
     #: emergency services are given — and a purchase attempted without one is

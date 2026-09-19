@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.phone import normalise_phone
 from app.core.errors import ConflictError, NotFoundError, ProviderError, ValidationError
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer
@@ -75,12 +76,15 @@ def create_call(
     campaign: Optional[Campaign] = None,
     lead: Optional[CampaignLead] = None,
     initiated_by_user_id: Optional[int] = None,
+    direction: CallDirection = CallDirection.OUTBOUND,
+    provider_call_id: Optional[str] = None,
 ) -> Call:
     """Record the attempt before anything external happens."""
     call = Call(
         tenant_id=tenant_id,
         provider=provider,
-        direction=CallDirection.OUTBOUND,
+        direction=direction,
+        provider_call_id=provider_call_id,
         campaign_id=campaign.id if campaign else None,
         lead_id=lead.id if lead else None,
         customer_id=customer.id if customer else None,
@@ -92,6 +96,58 @@ def create_call(
         queued_at=datetime.now(timezone.utc),
     )
     db.add(call)
+    db.flush()
+    return call
+
+
+def record_inbound(
+    db: Session,
+    *,
+    number: PhoneNumber,
+    caller: str,
+    provider_call_id: str,
+) -> Call:
+    """Record a call someone made *to* us, at the moment it is answered.
+
+    This is what lets the end-of-call report land: transcript, recording and
+    outcome arrive keyed on the carrier's call id, and previously found no row
+    to land on — inbound conversations happened and vanished.
+
+    ``from_number_id`` is deliberately left null. It means "the caller ID we
+    chose", which drives the reputation score; an inbound call says nothing
+    about how the recipient's carrier treats our number. Billing, which keys
+    on an outbound credit hold, likewise leaves an inbound call alone.
+    Idempotent on the carrier's id, because carriers retry webhooks.
+    """
+    existing = find_by_provider_call_id(
+        db, provider=number.provider, provider_call_id=provider_call_id
+    )
+    if existing is not None:
+        return existing
+
+    from app.services import contacts as contact_service
+
+    parsed = normalise_phone(caller)
+    customer = (
+        contact_service.find_or_create_by_phone(
+            db, tenant_id=number.tenant_id, phone_e164=parsed.e164
+        )
+        if parsed.e164
+        else None
+    )
+    call = create_call(
+        db,
+        tenant_id=number.tenant_id,
+        provider=number.provider,
+        to_number=number.phone_number,
+        from_number=None,
+        customer=customer,
+        direction=CallDirection.INBOUND,
+        provider_call_id=provider_call_id,
+    )
+    call.from_number = parsed.e164 or caller[:20]
+    call.status = CallStatus.IN_PROGRESS
+    call.started_at = call.answered_at = datetime.now(timezone.utc)
     db.flush()
     return call
 

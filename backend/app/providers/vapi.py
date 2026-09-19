@@ -328,6 +328,32 @@ class VapiProvider:
             )
         return str(credential_id)
 
+    async def enable_inbound(self, credential_id: str, *, outbound_host: str, inbound_ips: list[str]) -> None:
+        """Let the trunk receive calls as well as place them.
+
+        Vapi matches an inbound INVITE to a trunk by the *numeric* source
+        address, so the carrier's signalling IPs are listed as inbound
+        gateways alongside the hostname used for outbound. The carrier must
+        also be told to send the number's calls to Vapi's SIP host — that is
+        the carrier adapter's job.
+        """
+        if not inbound_ips:
+            raise ProviderNotConfiguredError(
+                "The carrier's SIP host resolved to no public IPv4 address, so Vapi "
+                "cannot match its inbound calls. Check the trunk's SIP domain.",
+                provider=PROVIDER_LABEL,
+            )
+        gateways = [{"ip": outbound_host, "inboundEnabled": False}] + [
+            {"ip": address, "inboundEnabled": True} for address in inbound_ips
+        ]
+        await self._request("PATCH", f"/credential/{credential_id}", json={"gateways": gateways})
+
+    async def set_number_assistant(self, number_id: str, assistant_id: Optional[str]) -> None:
+        """Which assistant answers when this number is rung. None detaches."""
+        await self._request(
+            "PATCH", f"/phone-number/{number_id}", json={"assistantId": assistant_id}
+        )
+
     async def register_number(
         self, phone_number: str, *, credential_id: str, name: Optional[str] = None
     ) -> str:

@@ -21,6 +21,7 @@ from app.models.crm import Customer, Suppression
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import (
     ContactCreateRequest,
+    ContactUpdateRequest,
     ContactDetailOut,
     ContactOut,
     ImportReportOut,
@@ -131,6 +132,43 @@ def create_contact(data: ContactCreateRequest, scope: Scope) -> ContactDetailOut
     detail = ContactDetailOut.model_validate(customer)
     if not parsed.is_valid:
         detail.unreachable_reason = parsed.error
+    return detail
+
+
+@router.patch("/{contact_id}", response_model=ContactDetailOut)
+def update_contact(
+    contact_id: int, data: ContactUpdateRequest, scope: Scope
+) -> ContactDetailOut:
+    """Change a contact's details.
+
+    A changed number goes through the same parsing as a new contact and, like
+    a new contact, is stored even when it cannot be dialled — with the reason
+    returned — rather than refused: an operator correcting a typo one digit at
+    a time must be able to save each step.
+    """
+    customer = scope.get(Customer, contact_id, label="Contact")
+    payload = data.model_dump(exclude_unset=True)
+    region = payload.pop("country", None)
+    unreachable: Optional[str] = None
+
+    if (phone := payload.pop("phone", None)) is not None:
+        parsed = normalise_phone(
+            phone,
+            region or contact_service.default_region_for_tenant(scope.db, scope.tenant_id),
+        )
+        customer.phone_raw = phone[:64]
+        customer.phone_e164 = parsed.e164
+        customer.phone_country = parsed.country
+        customer.phone_type = parsed.number_type
+        if not parsed.is_valid:
+            unreachable = parsed.error
+
+    for field, value in payload.items():
+        setattr(customer, field, value)
+
+    scope.commit()
+    detail = ContactDetailOut.model_validate(customer)
+    detail.unreachable_reason = unreachable
     return detail
 
 

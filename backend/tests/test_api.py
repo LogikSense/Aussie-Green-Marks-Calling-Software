@@ -19,65 +19,6 @@ from app.main import app
 from app.models import Provider, Role
 
 
-@pytest.fixture
-def api(tmp_path, monkeypatch):
-    """A client and a session sharing one database, isolated per test.
-
-    The client commits through its own sessions, so the rollback-per-test
-    pattern used elsewhere cannot contain it; each test gets a fresh file
-    instead, which also means these tests can run in any order.
-    """
-    from sqlalchemy import create_engine, event
-
-    from app.core.config import settings as app_settings
-    from app.db.base import Base
-    # Bound to a private name: a bare `import app.models` would rebind `app`
-    # in this scope to the package and shadow the FastAPI application above.
-    from app import models as _models  # noqa: F401 — registers the tables
-
-    monkeypatch.setattr(app_settings, "dialer_enabled", False)
-
-    engine = create_engine(f"sqlite:///{tmp_path/'api.sqlite3'}", future=True)
-
-    @event.listens_for(engine, "connect")
-    def _foreign_keys(dbapi_connection, _record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine, future=True)
-
-    def _override():
-        session = Session()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    app.dependency_overrides[get_db] = _override
-    inspection_session = Session()
-    try:
-        with TestClient(app) as test_client:
-            yield SimpleNamespace(client=test_client, db=inspection_session)
-    finally:
-        inspection_session.close()
-        app.dependency_overrides.clear()
-        engine.dispose()
-
-
-@pytest.fixture
-def client(api):
-    return api.client
-
-
-@pytest.fixture
-def api_db(api):
-    """A session on the same database the client writes through."""
-    api.db.expire_all()
-    return api.db
-
-
 def _register(client: TestClient, email: str, organisation: str) -> dict:
     response = client.post(
         "/api/v1/auth/register",
@@ -874,6 +815,7 @@ def crazytel(monkeypatch):
         number_types = ("geographic", "mobile")
         requires_registration = True
         requires_bridge = True
+        hosts_inbound_agent = False
 
         def __init__(self, *_args, **_kwargs):
             pass
@@ -1252,3 +1194,138 @@ def test_the_agents_own_handoff_is_recorded_from_the_engines_transfer_update(
     assert records[0].from_user_id is None
     assert records[0].to_sip_uri == "sip:sales@pbx.example.com"
     assert records[0].transfer_type.value == "warm"
+
+
+# ============================================================ assignment
+def _seed_number(api_db, tenant_id, e164="+61283193000"):
+    from app.models import NumberStatus, PhoneNumber
+
+    number = PhoneNumber(
+        tenant_id=tenant_id, provider=Provider.SIGNALWIRE, phone_number=e164,
+        country="AU", status=NumberStatus.ACTIVE,
+    )
+    api_db.add(number)
+    api_db.commit()
+    return number.id
+
+
+def test_a_number_can_be_given_to_ai_agents_or_a_person_but_not_both(client, alpha, api_db):
+    number_id = _seed_number(api_db, alpha["user"]["tenant_id"])
+
+    to_ai = client.post(
+        f"/api/v1/numbers/{number_id}/assign", headers=_auth(alpha), json={"assignment": "ai"}
+    )
+    assert to_ai.status_code == 200, to_ai.text
+    assert to_ai.json()["assignment_type"] == "ai"
+    assert to_ai.json()["assigned_to_user_id"] is None
+
+    to_person = client.post(
+        f"/api/v1/numbers/{number_id}/assign",
+        headers=_auth(alpha),
+        json={"user_id": alpha["user"]["id"]},
+    )
+    assert to_person.json()["assignment_type"] == "agent"
+    assert to_person.json()["assigned_to_user_id"] == alpha["user"]["id"]
+
+    both = client.post(
+        f"/api/v1/numbers/{number_id}/assign",
+        headers=_auth(alpha),
+        json={"user_id": alpha["user"]["id"], "assignment": "ai"},
+    )
+    assert both.status_code == 422
+
+    nobody = client.post(f"/api/v1/numbers/{number_id}/assign", headers=_auth(alpha), json={})
+    assert nobody.json()["assignment_type"] is None
+
+
+def test_a_supervisor_can_read_the_team_to_assign_numbers(client, alpha):
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "sup@example.com", "password": "Thunder-Valley-42", "role": "supervisor"},
+    )
+    supervisor = client.post(
+        "/api/v1/auth/login", json={"email": "sup@example.com", "password": "Thunder-Valley-42"}
+    ).json()
+
+    assert client.get("/api/v1/auth/users", headers=_auth(supervisor)).status_code == 200
+    # But not change it.
+    invite = client.post(
+        "/api/v1/auth/users", headers=_auth(supervisor),
+        json={"email": "x@example.com", "password": "Thunder-Valley-42", "role": "agent"},
+    )
+    assert invite.status_code == 403
+
+
+# ============================================================ contact editing
+def test_a_contact_can_be_corrected_without_touching_its_reference(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Marcs", "phone": "+61406511984", "external_id": "CRM-77"},
+    ).json()
+
+    fixed = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"first_name": "Marcus", "email": "marcus@example.com"},
+    )
+    assert fixed.status_code == 200, fixed.text
+    body = fixed.json()
+    assert body["first_name"] == "Marcus"
+    assert body["email"] == "marcus@example.com"
+    # Untouched fields are untouched; the import key is not editable at all.
+    assert body["phone_e164"] == "+61406511984"
+    assert body["external_id"] == "CRM-77"
+
+
+def test_a_changed_number_is_parsed_like_a_new_one(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Priya", "phone": "+61406511984"},
+    ).json()
+
+    national = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"phone": "0406 511 985", "country": "AU"},
+    ).json()
+    assert national["phone_e164"] == "+61406511985"
+    assert national["phone_country"] == "AU"
+
+    # A broken number is saved with the reason rather than refused: an
+    # operator fixing a typo one digit at a time must be able to save.
+    broken = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"phone": "12"},
+    ).json()
+    assert broken["phone_e164"] is None
+    assert broken["unreachable_reason"]
+
+
+def test_a_contact_in_another_organisation_cannot_be_edited(client, alpha, beta):
+    theirs = client.post(
+        "/api/v1/contacts",
+        headers=_auth(beta),
+        json={"first_name": "Theirs", "phone": "+61406511986"},
+    ).json()
+
+    response = client.patch(
+        f"/api/v1/contacts/{theirs['id']}", headers=_auth(alpha), json={"first_name": "Mine"}
+    )
+    assert response.status_code == 404
+
+
+def test_an_unknown_timezone_is_refused(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Zed", "phone": "+61406511987"},
+    ).json()
+    response = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"timezone": "Mars/Olympus"},
+    )
+    assert response.status_code == 422

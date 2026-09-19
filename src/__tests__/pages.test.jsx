@@ -23,7 +23,7 @@ vi.mock('../api/endpoints', () => ({
   suppressions: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
   campaigns: { list: vi.fn(), get: vi.fn(), listLeads: vi.fn(), create: vi.fn() },
   calls: { list: vi.fn(), get: vi.fn(), sync: vi.fn(), cancel: vi.fn(), dial: vi.fn() },
-  numbers: { list: vi.fn(), providers: vi.fn(), available: vi.fn(), capabilities: vi.fn() },
+  numbers: { list: vi.fn(), providers: vi.fn(), available: vi.fn(), capabilities: vi.fn(), setInbound: vi.fn(), assign: vi.fn() },
   carriers: { registration: vi.fn(), states: vi.fn(), addAddress: vi.fn(), addOwner: vi.fn(), select: vi.fn(), balance: vi.fn() },
   billing: { wallet: vi.fn(), transactions: vi.fn() },
   settings: { get: vi.fn(), update: vi.fn(), engines: vi.fn() },

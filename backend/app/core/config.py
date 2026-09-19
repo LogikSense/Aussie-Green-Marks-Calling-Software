@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     signalwire_signing_key: SecretStr = SecretStr("")
     signalwire_webhook_secret: SecretStr = SecretStr("")
 
+    # Vapi's SIP ingress for bring-your-own numbers: a carrier routes an
+    # inbound DID here for the assistant to answer. Region-specific (EU
+    # organisations use sip.eu.vapi.ai), so it is configuration, not a constant.
+    vapi_sip_host: str = "sip.vapi.ai"
+
     # ------------------------------------------------------------------ voice
     #: Optional platform-level ElevenLabs key, used only to *browse* the stock
     #: voice catalogue for organisations that have not connected one of their
@@ -129,6 +134,14 @@ class Settings(BaseSettings):
     dialer_poll_interval_seconds: float = 2.0
     dialer_batch_size: int = 25
     dialer_max_concurrent_calls: int = 20
+
+    # Automatic caller-ID rotation. Evaluated on its own cadence, not every
+    # dialer tick: scoring every number is cheap but not free, and reputation
+    # moves over hours, not seconds. The daily cap exists because a rotation
+    # buys a number — a misconfigured threshold must not be able to spend an
+    # organisation's carrier balance overnight.
+    rotation_interval_seconds: int = 900
+    rotation_max_per_tenant_per_day: int = 2
 
     # ---------------------------------------------------------- normalisers
     @field_validator(

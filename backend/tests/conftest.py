@@ -121,3 +121,77 @@ def user_factory(db):
         return user
 
     return _make
+
+
+# ------------------------------------------------------------ HTTP client
+# Shared by every suite that drives the API as a real client. The client
+# commits through its own sessions, so the rollback-per-test `db` fixture
+# cannot contain it; each test gets a fresh database file instead.
+from types import SimpleNamespace  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.orm import sessionmaker as _sessionmaker  # noqa: E402
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    """A client and a session sharing one database, isolated per test.
+
+    The client commits through its own sessions, so the rollback-per-test
+    pattern used elsewhere cannot contain it; each test gets a fresh file
+    instead, which also means these tests can run in any order.
+    """
+    from sqlalchemy import create_engine, event
+
+    from app.core.config import settings as app_settings
+    from app.db.base import Base
+    from app.db.session import get_db
+    # The FastAPI application under its own name: in this module `app` is the
+    # package (imported above to register the tables), and `app.dependency_overrides`
+    # on the package is exactly the AttributeError this comment prevents.
+    from app.main import app as application
+
+    monkeypatch.setattr(app_settings, "dialer_enabled", False)
+
+    engine = create_engine(f"sqlite:///{tmp_path/'api.sqlite3'}", future=True)
+
+    @event.listens_for(engine, "connect")
+    def _foreign_keys(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    Session = _sessionmaker(bind=engine, future=True)
+
+    def _override():
+        session = Session()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    application.dependency_overrides[get_db] = _override
+    inspection_session = Session()
+    try:
+        with TestClient(application) as test_client:
+            yield SimpleNamespace(client=test_client, db=inspection_session)
+    finally:
+        inspection_session.close()
+        application.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.fixture
+def client(api):
+    return api.client
+
+
+@pytest.fixture
+def api_db(api):
+    """A session on the same database the client writes through."""
+    api.db.expire_all()
+    return api.db
+
+
+

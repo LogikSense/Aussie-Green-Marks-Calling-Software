@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AuthenticationError
 from app.db.session import get_db
 from app.models.calling import Call
-from app.models.enums import Provider
+from app.models.enums import NumberInboundPolicy, Provider
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers import webhook_auth
@@ -29,7 +29,8 @@ from app.providers.vapi import VapiProvider
 from app.core.config import settings
 from app.core.security import decrypt_secret
 from app.providers.base import ProviderCredentials
-from app.services import calls as call_service, supervision as supervision_service
+from app.core.phone import normalise_phone
+from app.services import calls as call_service, dialer, supervision as supervision_service
 
 logger = logging.getLogger(__name__)
 
@@ -129,80 +130,126 @@ async def signalwire_callback(
 
 
 # ============================================================ inbound voice
+@router.post("/signalwire/inbound")
+async def signalwire_inbound(
+    request: Request,
+    db: DbSession,
+    x_signalwire_signature: Annotated[Optional[str], Header()] = None,
+) -> Response:
+    """Answer an inbound call on a SignalWire number.
+
+    A number handled by an SWML script URL is asked for its document with a
+    JSON body (``{"call": {"call_id", "from", "to", ...}}``) signed over the raw
+    body — the same shape and signature as every other SWML callback, and not
+    the compatibility API's form post the previous single endpoint expected.
+
+    The call is recorded here, at the moment it is answered. That is what lets
+    the end-of-call report land: it arrives keyed on this ``call_id``, and it
+    previously found no row and was dropped.
+    """
+    body = await request.body()
+    webhook_auth.verify_signalwire_json(signature=x_signalwire_signature, body=body)
+    payload = await _json(request)
+
+    call_info = payload.get("call") if isinstance(payload.get("call"), dict) else {}
+    call_id = str(call_info.get("call_id") or "").strip()
+    called = str(call_info.get("to_number") or call_info.get("to") or "").strip()
+    caller = str(call_info.get("from_number") or call_info.get("from") or "").strip()
+
+    number = _number_for(db, called)
+    if number is None or not call_id:
+        logger.info("inbound_call_unknown_number provider=signalwire")
+        return _json_response(swml_message("This number is not in service."))
+
+    policy = number.inbound_policy
+    if policy is NumberInboundPolicy.NONE:
+        return _json_response(swml_message("This number is not in service."))
+
+    if policy is NumberInboundPolicy.PERSON:
+        # A SignalWire number that should reach a person: the person's device
+        # is on Twilio's softphone, which SignalWire cannot ring directly. The
+        # honest answer until a SIP device is set is to say so, not to guess.
+        return _json_response(
+            swml_message("This number is not set up to reach a person yet.")
+        )
+
+    agent = dialer.resolve_tenant_agent(db, number.tenant_id)
+    if not agent.prompt:
+        return _json_response(
+            swml_message("This number is not configured to take calls yet.")
+        )
+
+    call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_id)
+    db.commit()
+
+    return _json_response(
+        swml_ai_agent(
+            agent.prompt,
+            answer_first=True,
+            post_prompt_url=call_service.callback_url("/api/v1/webhooks/signalwire/report"),
+            context={"caller_number": caller} if caller else None,
+            voice=agent.voice,
+            handoff=agent.handoff,
+        )
+    )
+
+
 @router.post("/voice/inbound")
 async def inbound_voice(
     request: Request,
     db: DbSession,
     x_twilio_signature: Annotated[Optional[str], Header()] = None,
-    x_signalwire_signature: Annotated[Optional[str], Header()] = None,
 ) -> Response:
-    """Answer an inbound call on one of our numbers.
+    """Answer an inbound call on a Twilio number.
 
-    Returns SWML for SignalWire numbers and TwiML for Twilio ones, built by the
-    markup layer so no request value is ever concatenated into a document.
+    Twilio cannot run the agent, so a Twilio number's policy is a person or
+    nothing; the AI policy is refused for it when set. The call is still
+    recorded, so a person's inbound calls appear in history like the AI's.
     """
     form = dict(await request.form())
-    url = _canonical_url(request)
-
-    called = str(form.get("To") or form.get("Called") or "").strip()
-    number = (
-        db.query(PhoneNumber).filter(PhoneNumber.phone_number == called).one_or_none()
-        if called
-        else None
+    webhook_auth.verify_twilio(
+        url=_canonical_url(request), form_params=form, signature=x_twilio_signature
     )
 
-    if number is not None and number.provider is Provider.SIGNALWIRE:
-        webhook_auth.verify_signalwire(
-            url=url, form_params=form, signature=x_signalwire_signature
-        )
-    else:
-        webhook_auth.verify_twilio(
-            url=url, form_params=form, signature=x_twilio_signature
-        )
+    called = str(form.get("To") or form.get("Called") or "").strip()
+    caller = str(form.get("From") or form.get("Caller") or "").strip()
+    call_sid = str(form.get("CallSid") or "").strip()
 
+    number = _number_for(db, called)
     if number is None:
-        logger.info("inbound_call_unknown_number")
+        logger.info("inbound_call_unknown_number provider=twilio")
+        return _twiml(VoiceResponse().say("This number is not in service.").hangup())
+
+    if number.inbound_policy is not NumberInboundPolicy.PERSON:
         return _twiml(
-            VoiceResponse().say("This number is not in service.").hangup()
-        )
-
-    prompt = _tenant_agent_prompt(db, number.tenant_id)
-    if not prompt:
-        message = "This number is not configured to take calls yet."
-        if number.provider is Provider.SIGNALWIRE:
-            return _json_response(swml_message(message))
-        return _twiml(VoiceResponse().say(message).hangup())
-
-    if number.provider is Provider.SIGNALWIRE:
-        return _json_response(
-            swml_ai_agent(
-                prompt,
-                answer_first=True,
-                post_prompt_url=call_service.callback_url(
-                    "/api/v1/webhooks/signalwire/report"
-                ),
-            )
-        )
-
-    # Twilio inbound: route to the agent this number is assigned to.
-    if number.assigned_to_user_id is None:
-        return _twiml(
-            VoiceResponse().say("No agent is available to take this call.").hangup()
+            VoiceResponse().say("This number is not set up to take calls.").hangup()
         )
 
     from app.models.tenancy import User
 
-    agent = db.get(User, number.assigned_to_user_id)
+    agent = db.get(User, number.assigned_to_user_id) if number.assigned_to_user_id else None
     if agent is None or not agent.is_active:
         return _twiml(
             VoiceResponse().say("No agent is available to take this call.").hangup()
         )
+
+    if call_sid:
+        call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_sid)
+        db.commit()
 
     return _twiml(
         VoiceResponse().dial_client(
             supervision_service.agent_identity(agent), caller_id=number.phone_number
         )
     )
+
+
+def _number_for(db: Session, called: str) -> Optional[PhoneNumber]:
+    if not called:
+        return None
+    parsed = normalise_phone(called)
+    candidate = parsed.e164 or called
+    return db.query(PhoneNumber).filter(PhoneNumber.phone_number == candidate).one_or_none()
 
 
 @router.post("/voice/outbound")
@@ -363,13 +410,6 @@ def _tenant_webhook_secret(db: Session, tenant_id: int) -> str:
         db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
     )
     return decrypt_secret(row.webhook_secret) if row else ""
-
-
-def _tenant_agent_prompt(db: Session, tenant_id: int) -> str:
-    row = (
-        db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
-    )
-    return (row.ai_agent_prompt or "").strip() if row else ""
 
 
 def _signalwire_credentials() -> ProviderCredentials:

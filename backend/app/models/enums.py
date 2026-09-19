@@ -47,6 +47,35 @@ class Provider(StrEnum):
     CRAZYTEL = "crazytel"
 
 
+class NumberAssignment(StrEnum):
+    """Who a phone number is for.
+
+    ``AGENT`` — a person's device: their softphone rings on it and they dial
+    from it. ``AI`` — the dialling pool for AI campaigns. An unassigned number
+    is in the AI pool too (it is what a fresh purchase is), but an agent's
+    number is never: a customer rung by the AI from the number they then call
+    back to reach a person is exactly the confusion this distinction prevents.
+    """
+
+    AGENT = "agent"
+    AI = "ai"
+
+
+class NumberInboundPolicy(StrEnum):
+    """What answers when someone rings one of our numbers.
+
+    ``AI`` — the organisation's agent, in its voice, with its hand-off
+    destinations; the call is recorded like any other. ``PERSON`` — the
+    assigned user's device (or a SIP address), for numbers that exist to reach
+    a human. ``NONE`` — not in service. Nobody sits in a browser waiting for
+    the AI's numbers to ring: the agent is the default.
+    """
+
+    AI = "ai"
+    PERSON = "person"
+    NONE = "none"
+
+
 class CampaignStatus(StrEnum):
     DRAFT = "draft"
     RUNNING = "running"

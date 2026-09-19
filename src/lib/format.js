@@ -260,6 +260,17 @@ export const NUMBER_TYPE_LABELS = {
   'special-rate': 'Special rate (1300)',
 };
 
+export const CALL_DIRECTION_LABELS = {
+  outbound: 'Outbound',
+  inbound: 'Inbound',
+};
+
+export const INBOUND_POLICY_LABELS = {
+  ai: 'AI agent answers',
+  person: 'Rings the assigned person',
+  none: 'Not in service',
+};
+
 /** Vendors are proper nouns; the API sends their slugs. */
 export const PROVIDER_LABELS = {
   vapi: 'Vapi',

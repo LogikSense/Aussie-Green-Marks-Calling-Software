@@ -21,6 +21,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 vi.mock('../api/endpoints', () => ({
+  auth: { listUsers: vi.fn() },
   numbers: {
     list: vi.fn(),
     providers: vi.fn(),
@@ -28,6 +29,8 @@ vi.mock('../api/endpoints', () => ({
     available: vi.fn(),
     purchase: vi.fn(),
     sync: vi.fn(),
+    setInbound: vi.fn(),
+    assign: vi.fn(),
   },
   carriers: {
     registration: vi.fn(),

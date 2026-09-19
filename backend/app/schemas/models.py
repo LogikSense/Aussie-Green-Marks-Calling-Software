@@ -30,6 +30,8 @@ from app.models.enums import (
     CampaignStatus,
     HealthStatus,
     LeadStatus,
+    NumberAssignment,
+    NumberInboundPolicy,
     NumberStatus,
     Provider,
     Role,
@@ -191,6 +193,38 @@ class ContactCreateRequest(Schema):
     country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
     email: Optional[Annotated[str, Field(max_length=255)]] = None
     timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+
+
+class ContactUpdateRequest(Schema):
+    """Change a contact. Every field optional; omitted fields are untouched.
+
+    A phone change is re-parsed against the given (or organisation) region
+    exactly as on create, so an edited number is as validated as a new one.
+    ``external_id`` is not editable: it is the key an import matches on, and
+    changing it would make the next import create a duplicate.
+    """
+
+    first_name: Optional[Annotated[str, Field(min_length=1, max_length=255)]] = None
+    last_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    phone: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+    country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    email: Optional[Annotated[str, Field(max_length=255)]] = None
+    address: Optional[Annotated[str, Field(max_length=1000)]] = None
+    timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+    status: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"{value} is not a recognised timezone.")
+        return value.strip()
 
 
 class ImportProblem(Schema):
@@ -598,7 +632,9 @@ class NumberOut(Schema):
     status: NumberStatus
     is_spare: bool
     assigned_to_user_id: Optional[int]
-    assignment_type: Optional[str]
+    #: "agent" (a person's device), "ai" (the campaign dialling pool), or null
+    #: (unassigned — also dialled by campaigns).
+    assignment_type: Optional[NumberAssignment]
     last_rotated_at: Optional[datetime]
     created_at: Optional[datetime] = None
     health: Optional[NumberHealthOut] = None
@@ -606,6 +642,12 @@ class NumberOut(Schema):
     #: carrier trunk. Until then a number from a transport-only carrier is in
     #: the inventory but cannot be called from, and the interface says so.
     bridged: bool = False
+    #: What answers when this number is rung.
+    inbound_policy: NumberInboundPolicy = NumberInboundPolicy.AI
+
+
+class InboundPolicyRequest(Schema):
+    policy: NumberInboundPolicy
 
 
 class AvailableNumberOut(Schema):
@@ -634,6 +676,8 @@ class CarrierCapabilitiesOut(Schema):
     registered: bool
     #: True when numbers from this carrier need a trunk before they can dial.
     requires_bridge: bool
+    #: True when this carrier can run the AI agent on an inbound call itself.
+    hosts_inbound_agent: bool = False
     #: Categories this carrier sells, in its own vocabulary. Empty when it does
     #: not categorise inventory, in which case no type control is offered.
     number_types: list[str] = Field(default_factory=list)
@@ -703,8 +747,23 @@ class PurchaseNumberRequest(Schema):
 
 
 class AssignNumberRequest(Schema):
+    """Give a number to a person, to the AI dialling pool, or to nobody.
+
+    A ``user_id`` means a person. ``assignment: "ai"`` with no user means the
+    AI pool. Neither means unassigned. A user *and* "ai" is contradictory and
+    refused rather than guessed at.
+    """
+
     user_id: Optional[int] = None
-    assignment_type: Optional[Annotated[str, Field(max_length=32)]] = "primary"
+    assignment: Optional[NumberAssignment] = None
+
+    @model_validator(mode="after")
+    def _coherent(self) -> "AssignNumberRequest":
+        if self.user_id is not None and self.assignment is NumberAssignment.AI:
+            raise ValueError("A number is assigned to a person or to AI agents, not both.")
+        if self.user_id is not None:
+            self.assignment = NumberAssignment.AGENT
+        return self
 
 
 class RotationResultOut(Schema):

@@ -24,6 +24,7 @@ from app.db.types import JSONType, UTCDateTime
 from app.models.enums import (
     Attestation,
     HealthStatus,
+    NumberInboundPolicy,
     NumberStatus,
     Provider,
     ReputationEventType,
@@ -94,6 +95,13 @@ class PhoneNumber(TimestampMixin, Base):
     )
     is_spare: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
+    )
+    #: What answers an inbound call on this number. See NumberInboundPolicy.
+    inbound_policy: Mapped[NumberInboundPolicy] = mapped_column(
+        enum_column(NumberInboundPolicy, length=16),
+        default=NumberInboundPolicy.AI,
+        server_default=NumberInboundPolicy.AI.value,
+        nullable=False,
     )
 
     # --- derived reputation cache (see app.services.reputation) --------------

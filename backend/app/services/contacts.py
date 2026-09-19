@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import ValidationError
@@ -322,6 +323,40 @@ def _synthetic_id(phone: str, row_number: int) -> str:
 
 
 # ---------------------------------------------------------------- suppression
+def find_or_create_by_phone(db: Session, *, tenant_id: int, phone_e164: str) -> Customer:
+    """The contact behind a number, created when the number is new to us.
+
+    Used when someone rings in: an inbound call from an unknown number is
+    still a customer interaction and must not vanish for want of a record.
+    The synthetic reference marks the origin so an import that later carries
+    the real record can be matched on the phone rather than duplicated.
+    """
+    existing = db.execute(
+        select(Customer)
+        .where(Customer.tenant_id == tenant_id, Customer.phone_e164 == phone_e164)
+        .order_by(Customer.id)
+    ).scalars().first()
+    if existing is not None:
+        return existing
+
+    parsed = normalise_phone(phone_e164)
+    customer = Customer(
+        tenant_id=tenant_id,
+        external_id=f"inbound-{phone_e164}",
+        first_name="Unknown",
+        last_name="caller",
+        phone_raw=phone_e164,
+        phone_e164=parsed.e164 or phone_e164,
+        phone_country=parsed.country,
+        phone_type=parsed.number_type,
+        source="inbound",
+        status="new",
+    )
+    db.add(customer)
+    db.flush()
+    return customer
+
+
 def suppress(
     db: Session,
     *,

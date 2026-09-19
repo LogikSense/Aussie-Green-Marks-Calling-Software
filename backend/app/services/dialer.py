@@ -42,6 +42,7 @@ from app.models.enums import (
     CampaignStatus,
     HealthStatus,
     LeadStatus,
+    NumberAssignment,
     NumberStatus,
     Provider,
 )
@@ -235,6 +236,15 @@ def select_caller_id(
         PhoneNumber.tenant_id == tenant_id,
         PhoneNumber.status == NumberStatus.ACTIVE,
         PhoneNumber.is_spare.is_(False),
+        # The AI pool: numbers assigned to AI agents, and numbers assigned to
+        # nobody. Never a person's number — a customer rung by the AI from the
+        # number they then call back to reach that person is the confusion
+        # this line exists to prevent. Previously every active number was in
+        # the pool, an agent's softphone number included.
+        or_(
+            PhoneNumber.assignment_type == NumberAssignment.AI.value,
+            PhoneNumber.assigned_to_user_id.is_(None),
+        ),
         or_(
             PhoneNumber.health_score.is_(None),
             PhoneNumber.health_score >= MIN_CALLER_ID_HEALTH,
@@ -404,23 +414,48 @@ def pacing_allowance(db: Session, campaign: Campaign) -> int:
     return max(0, min(concurrency_headroom, rate_headroom))
 
 
-def resolve_agent(db: Session, campaign: Campaign) -> AgentSpec:
-    """What should answer, falling back from campaign to organisation."""
+def resolve_tenant_agent(
+    db: Session,
+    tenant_id: int,
+    *,
+    prompt: Optional[str] = None,
+    agent_id: Optional[str] = None,
+) -> AgentSpec:
+    """The organisation's agent: its prompt, assistant, voice and hand-offs.
+
+    One definition for every way a call can start — a campaign, a manual dial,
+    and someone ringing in — so an inbound caller gets the same voice and the
+    same hand-off destinations as an outbound one. Previously the inbound path
+    built its own agent from the prompt alone.
+    """
     settings_row = db.execute(
-        select(TenantSettings).where(TenantSettings.tenant_id == campaign.tenant_id)
+        select(TenantSettings).where(TenantSettings.tenant_id == tenant_id)
     ).scalar_one_or_none()
 
-    prompt = (campaign.agent_prompt or "").strip()
-    if not prompt and settings_row is not None:
-        prompt = (settings_row.ai_agent_prompt or "").strip()
+    resolved_prompt = (prompt or "").strip()
+    if not resolved_prompt and settings_row is not None:
+        resolved_prompt = (settings_row.ai_agent_prompt or "").strip()
 
-    agent_id = campaign.voice_agent_id
-    if not agent_id and settings_row is not None:
-        agent_id = (settings_row.vapi_assistant_id or "").strip() or None
+    resolved_agent_id = (agent_id or "").strip() or None
+    if not resolved_agent_id and settings_row is not None:
+        resolved_agent_id = (settings_row.vapi_assistant_id or "").strip() or None
 
     return AgentSpec(
-        agent_id=agent_id,
-        prompt=prompt or None,
+        agent_id=resolved_agent_id,
+        prompt=resolved_prompt or None,
+        voice=voice_service.resolve_for_tenant(db, tenant_id),
+        handoff=handoff_service.resolve_for_tenant(db, tenant_id),
+    )
+
+
+def resolve_agent(db: Session, campaign: Campaign) -> AgentSpec:
+    """What should answer, falling back from campaign to organisation."""
+    base = resolve_tenant_agent(
+        db, campaign.tenant_id, prompt=campaign.agent_prompt, agent_id=campaign.voice_agent_id
+    )
+    # The campaign's own voice and hand-offs win where it has them.
+    return replace(
+        base,
         voice=voice_service.resolve(db, campaign),
         handoff=handoff_service.resolve(db, campaign),
     )
