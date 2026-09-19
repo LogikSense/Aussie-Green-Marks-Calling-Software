@@ -102,6 +102,10 @@ class TenantSettings(TimestampMixin, Base):
     #: own. Same shape as ``Campaign.voice_settings`` so one resolver serves
     #: both; see ``app.schemas.models.VoiceSettings`` for the shape.
     voice_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+    #: Organisation-wide hand-off destinations, used by any campaign without
+    #: its own. Same shape as ``Campaign.handoff_settings``.
+    handoff_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+    handoff_tool_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     # Carrier (Crazytel). Tenant-owned: the organisation's own account, so
     # carrier billing and the carrier's per-account request quota are theirs.

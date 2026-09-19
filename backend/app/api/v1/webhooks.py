@@ -65,6 +65,22 @@ async def vapi_callback(
     payload = await _json(request)
 
     provider = VapiProvider(ProviderCredentials(api_key="unused-for-parsing"))
+
+    # The agent handing a call to a person arrives as its own message type,
+    # carrying the destination the end-of-call report will not.
+    handoff = provider.parse_transfer(payload)
+    if handoff is not None:
+        call = call_service.find_by_provider_call_id(
+            db, provider=Provider.VAPI, provider_call_id=handoff.provider_call_id
+        )
+        if call is None:
+            return ACKNOWLEDGED
+        secret = _tenant_webhook_secret(db, call.tenant_id)
+        webhook_auth.verify_vapi(signature=x_vapi_secret, body=body, secret=secret)
+        supervision_service.record_agent_handoff(db, call=call, handoff=handoff)
+        db.commit()
+        return ACKNOWLEDGED
+
     snapshot = provider.parse_webhook(payload)
     if snapshot is None or not snapshot.provider_call_id:
         return ACKNOWLEDGED

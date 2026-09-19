@@ -28,10 +28,15 @@ from app.schemas.models import (
     CampaignOut,
     CampaignProgressOut,
     CampaignUpdateRequest,
+    HandoffSettings,
     LeadOut,
     VoiceSettings,
 )
-from app.services import stats as stats_service, voices as voice_service
+from app.services import (
+    handoffs as handoff_service,
+    stats as stats_service,
+    voices as voice_service,
+)
 from app.workers import dialer as dialer_worker
 
 logger = logging.getLogger(__name__)
@@ -54,6 +59,17 @@ async def _checked_voice(
         scope.db, scope.tenant_id, provider=provider, choice=choice
     )
     return choice.model_dump(exclude_none=True)
+
+
+def _checked_handoff(
+    provider: Provider, choice: Optional[HandoffSettings]
+) -> Optional[dict]:
+    """A hand-off this engine can perform, as a document, or None."""
+    if choice is None:
+        return None
+    return handoff_service.validate(provider=provider, choice=choice).model_dump(
+        exclude_none=True
+    )
 
 
 def _with_progress(scope: Scope, campaign: Campaign) -> CampaignOut:
@@ -120,6 +136,7 @@ async def create_campaign(
         raise ConflictError("A campaign with that name already exists.")
 
     voice = await _checked_voice(scope, data.provider, data.voice_settings)
+    handoff = _checked_handoff(data.provider, data.handoff_settings)
 
     campaign = Campaign(
         name=data.name.strip(),
@@ -138,8 +155,11 @@ async def create_campaign(
         calling_days=data.calling_days,
         default_timezone=data.default_timezone,
         voice_settings=voice,
+        handoff_settings=handoff,
     )
     scope.add(campaign)
+    scope.db.flush()
+    await handoff_service.sync_engine(scope.db, campaign)
     scope.commit()
     return _with_progress(scope, campaign)
 
@@ -160,6 +180,11 @@ async def update_campaign(
         )
         campaign.voice_settings = payload.pop("voice_settings")
 
+    handoff_changed = "handoff_settings" in payload
+    if handoff_changed:
+        payload.pop("handoff_settings")
+        campaign.handoff_settings = _checked_handoff(campaign.provider, data.handoff_settings)
+
     # Reassigning who a campaign bills is an administrator's decision, and the
     # new owner must belong to this organisation.
     if (owner_id := payload.pop("created_by_user_id", None)) is not None:
@@ -173,6 +198,12 @@ async def update_campaign(
 
     if campaign.calling_window_start == campaign.calling_window_end:
         raise ValidationError("The calling window must be longer than zero minutes.")
+
+    # The assistant a Vapi campaign uses may have changed too, so a change to
+    # either the destinations or the assistant re-syncs the engine.
+    if handoff_changed or "voice_agent_id" in payload:
+        scope.db.flush()
+        await handoff_service.sync_engine(scope.db, campaign)
 
     scope.commit()
     return _with_progress(scope, campaign)

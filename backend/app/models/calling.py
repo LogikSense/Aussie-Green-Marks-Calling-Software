@@ -86,6 +86,15 @@ class Campaign(TimestampMixin, Base):
     #: filtered, sorted or joined on. The shape is defined and validated once,
     #: by ``app.schemas.models.VoiceSettings``.
     voice_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+    #: Where the agent may hand the call to a person — PBX extensions, queues,
+    #: numbers. Same document discipline as ``voice_settings``; shape owned by
+    #: ``app.schemas.models.HandoffSettings``. Null falls back to the
+    #: organisation default; no default means the agent cannot hand off.
+    handoff_settings: Mapped[Optional[dict]] = mapped_column(JSONType, nullable=True)
+    #: The engine-side identifier of the tool that renders ``handoff_settings``
+    #: on an engine that hosts the agent (Vapi's transferCall tool id). Kept so
+    #: a change updates the one tool rather than creating another each time.
+    handoff_tool_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     # --- pacing and retry policy -------------------------------------------
     max_concurrent_calls: Mapped[int] = mapped_column(

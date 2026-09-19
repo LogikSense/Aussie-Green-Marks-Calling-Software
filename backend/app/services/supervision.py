@@ -40,7 +40,8 @@ from app.models.enums import (
 )
 from app.models.telephony import CallTransferLog, Queue, SupervisorSession
 from app.models.tenancy import AuditLog, User
-from app.providers.markup import VoiceResponse, client_identity, e164
+from app.providers.base import AgentHandoff
+from app.providers.markup import VoiceResponse, client_identity, e164, sip_uri
 from app.providers.registry import get_twilio
 
 logger = logging.getLogger(__name__)
@@ -271,17 +272,20 @@ async def blind_transfer(
     actor: User,
     target_user: Optional[User] = None,
     target_phone: Optional[str] = None,
+    target_sip_uri: Optional[str] = None,
     notes: Optional[str] = None,
 ) -> CallTransferLog:
     """Hand the call over and leave.
 
-    The transfer record's status reflects what the carrier actually did; the
-    previous implementation wrote "bridged" before attempting anything.
+    The target is a colleague on the softphone, a phone number, or a SIP
+    address — an extension or queue on the organisation's own PBX. The transfer
+    record's status reflects what the carrier actually did; the previous
+    implementation wrote "bridged" before attempting anything.
     """
     if not call.provider_call_id:
         raise ConflictError("That call has no carrier reference yet.")
-    if target_user is None and not target_phone:
-        raise ValidationError("Choose an agent or enter a number to transfer to.")
+    if target_user is None and not target_phone and not target_sip_uri:
+        raise ValidationError("Choose an agent, a number or a SIP address to transfer to.")
 
     record = CallTransferLog(
         tenant_id=call.tenant_id,
@@ -289,6 +293,7 @@ async def blind_transfer(
         from_user_id=actor.id,
         to_user_id=target_user.id if target_user else None,
         to_phone_e164=e164(target_phone, field="transfer destination") if target_phone else None,
+        to_sip_uri=sip_uri(target_sip_uri, field="transfer destination") if target_sip_uri else None,
         transfer_type=TransferType.BLIND,
         status=TransferStatus.INITIATED,
         notes=notes,
@@ -299,6 +304,8 @@ async def blind_transfer(
     response = VoiceResponse()
     if target_user is not None:
         response.dial_client(agent_identity(target_user), caller_id=call.from_number)
+    elif record.to_sip_uri:
+        response.dial_sip(record.to_sip_uri, caller_id=call.from_number)
     else:
         response.dial_number(record.to_phone_e164, caller_id=call.from_number or "")
 
@@ -321,19 +328,27 @@ async def start_warm_transfer(
     *,
     call: Call,
     actor: User,
-    target_user: User,
+    target_user: Optional[User] = None,
+    target_sip_uri: Optional[str] = None,
     notes: Optional[str] = None,
 ) -> CallTransferLog:
-    """Put the customer on hold and open a consultation leg to the target."""
+    """Put the customer on hold and open a consultation leg to the target.
+
+    The target is a colleague on the softphone or a SIP address on the PBX;
+    either way the consultation leg is a new call that lands with the actor.
+    """
     if not call.provider_call_id:
         raise ConflictError("That call has no carrier reference yet.")
+    if target_user is None and not target_sip_uri:
+        raise ValidationError("A warm transfer needs a colleague or a SIP address to consult.")
 
     conference = conference_name_for(call)
     record = CallTransferLog(
         tenant_id=call.tenant_id,
         provider_call_sid=call.provider_call_id,
         from_user_id=actor.id,
-        to_user_id=target_user.id,
+        to_user_id=target_user.id if target_user else None,
+        to_sip_uri=sip_uri(target_sip_uri, field="transfer destination") if target_sip_uri else None,
         transfer_type=TransferType.WARM,
         status=TransferStatus.INITIATED,
         conference_name=conference,
@@ -346,7 +361,7 @@ async def start_warm_transfer(
     try:
         await set_hold(db, call=call, on_hold=True)
         await twilio.create_call(
-            to=f"client:{agent_identity(target_user)}",
+            to=f"client:{agent_identity(target_user)}" if target_user else record.to_sip_uri,
             from_=call.from_number or "",
             twiml=VoiceResponse()
             .say("Connecting you to a colleague for a handover.")
@@ -374,15 +389,15 @@ async def complete_warm_transfer(
     twilio = get_twilio()
     try:
         if bridge:
-            target = db.get(User, record.to_user_id) if record.to_user_id else None
-            if target is None:
-                raise ValidationError("The agent being transferred to no longer exists.")
-            await twilio.update_call(
-                record.provider_call_sid,
-                twiml=VoiceResponse()
-                .dial_client(agent_identity(target), caller_id=call.from_number)
-                .to_xml(),
-            )
+            response = VoiceResponse()
+            if record.to_sip_uri:
+                response.dial_sip(record.to_sip_uri, caller_id=call.from_number)
+            else:
+                target = db.get(User, record.to_user_id) if record.to_user_id else None
+                if target is None:
+                    raise ValidationError("The agent being transferred to no longer exists.")
+                response.dial_client(agent_identity(target), caller_id=call.from_number)
+            await twilio.update_call(record.provider_call_sid, twiml=response.to_xml())
             record.status = TransferStatus.BRIDGED
         else:
             await set_hold(db, call=call, on_hold=False)
@@ -395,6 +410,42 @@ async def complete_warm_transfer(
 
     record.completed_at = datetime.now(timezone.utc)
     db.flush()
+    return record
+
+
+def record_agent_handoff(db: Session, *, call: Call, handoff: AgentHandoff) -> Optional[CallTransferLog]:
+    """Record that the AI agent handed a call to a person.
+
+    ``from_user_id`` is null: nobody on this platform made the decision. Kept
+    idempotent on (call, target) because engines redeliver webhooks, and two
+    rows for one hand-off would double-count it in every report.
+    """
+    existing = db.execute(
+        select(CallTransferLog).where(
+            CallTransferLog.provider_call_sid == call.provider_call_id,
+            CallTransferLog.from_user_id.is_(None),
+        )
+    ).scalars().first()
+    if existing is not None:
+        return existing
+
+    is_sip = handoff.target.lower().startswith(("sip:", "sips:"))
+    record = CallTransferLog(
+        tenant_id=call.tenant_id,
+        provider_call_sid=call.provider_call_id,
+        from_user_id=None,
+        to_sip_uri=handoff.target if is_sip else None,
+        to_phone_e164=None if is_sip else handoff.target[:20],
+        transfer_type=TransferType.WARM if handoff.warm else TransferType.BLIND,
+        status=TransferStatus.BRIDGED,
+        notes=handoff.label,
+        completed_at=datetime.now(timezone.utc),
+    )
+    db.add(record)
+    db.flush()
+    logger.info(
+        "agent_handoff call_id=%s target=%s warm=%s", call.id, handoff.target, handoff.warm
+    )
     return record
 
 

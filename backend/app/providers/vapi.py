@@ -17,8 +17,10 @@ import httpx
 from app.core.errors import ProviderError, ProviderNotConfiguredError
 from app.models.enums import CallStatus, Provider
 from app.providers.base import (
+    AgentHandoff,
     AgentSpec,
     CallSnapshot,
+    HandoffSpec,
     OutboundCallRequest,
     PlacedCall,
     ProviderCredentials,
@@ -51,6 +53,9 @@ class VapiProvider:
     #: Vapi resolves voices through the ElevenLabs key connected to the Vapi
     #: account, so a voice the organisation cloned works here.
     supports_custom_voices = True
+    #: Vapi can brief the receiving person (a spoken summary or message) before
+    #: connecting the caller.
+    supports_warm_handoff = True
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         if not credentials.api_key:
@@ -196,6 +201,90 @@ class VapiProvider:
 
     async def fetch_assistant(self, assistant_id: str) -> dict:
         return await self._request("GET", f"/assistant/{assistant_id}")
+
+    # ------------------------------------------------------------ hand-off
+    async def ensure_handoff_tool(
+        self, handoff: HandoffSpec, *, tool_id: Optional[str] = None
+    ) -> str:
+        """Create or update the ``transferCall`` tool that renders a hand-off.
+
+        Vapi attaches tools to an assistant by id, so the destinations have to
+        exist as a tool first. One tool per settings row, updated in place:
+        Vapi replaces ``destinations`` wholesale on PATCH, which is exactly the
+        semantics the saved document has.
+        """
+        body = _handoff_tool_payload(handoff)
+        if tool_id:
+            try:
+                await self._request("PATCH", f"/tool/{tool_id}", json=body)
+                return tool_id
+            except ProviderError as exc:
+                # The tool was deleted on the Vapi side; recreate rather than
+                # fail a save the operator cannot do anything about.
+                if "recognise" not in exc.message:
+                    raise
+        payload = await self._request("POST", "/tool", json={"type": "transferCall", **body})
+        created = (payload or {}).get("id")
+        if not created:
+            raise ProviderError(
+                "Vapi accepted the hand-off tool but returned no identifier.",
+                provider=PROVIDER_LABEL,
+                upstream=str(payload)[:500],
+            )
+        return str(created)
+
+    async def attach_tool(self, assistant_id: str, tool_id: str) -> bool:
+        """Make sure the assistant carries the tool.
+
+        Reads the assistant first and writes back its whole ``model`` object:
+        Vapi's PATCH does not deep-merge, so sending ``model.toolIds`` alone
+        would erase the provider, model name and system prompt with it.
+        Returns False when nothing needed changing.
+        """
+        assistant = await self.fetch_assistant(assistant_id)
+        model = dict(assistant.get("model") or {})
+        tool_ids = [str(item) for item in (model.get("toolIds") or [])]
+        if tool_id in tool_ids:
+            return False
+        model["toolIds"] = [*tool_ids, tool_id]
+        await self._request("PATCH", f"/assistant/{assistant_id}", json={"model": model})
+        return True
+
+    async def detach_tool(self, assistant_id: str, tool_id: str) -> bool:
+        assistant = await self.fetch_assistant(assistant_id)
+        model = dict(assistant.get("model") or {})
+        tool_ids = [str(item) for item in (model.get("toolIds") or [])]
+        if tool_id not in tool_ids:
+            return False
+        model["toolIds"] = [item for item in tool_ids if item != tool_id]
+        await self._request("PATCH", f"/assistant/{assistant_id}", json={"model": model})
+        return True
+
+    def parse_transfer(self, payload: Mapping[str, Any]) -> Optional[AgentHandoff]:
+        """A ``transfer-update`` message, or None for anything else.
+
+        This is how the platform learns the *agent* handed a call off — the
+        end-of-call report only says ``assistant-forwarded-call``, not to whom.
+        """
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else None
+        if not message or (message.get("type") or "").strip() != "transfer-update":
+            return None
+        call = message.get("call") if isinstance(message.get("call"), dict) else {}
+        call_id = _text(call.get("id"))
+        destination = message.get("destination") if isinstance(message.get("destination"), dict) else {}
+        if not call_id or not destination:
+            return None
+        kind = _text(destination.get("type")) or ""
+        target = _text(destination.get("sipUri")) if kind == "sip" else _text(destination.get("number"))
+        if not target:
+            return None
+        plan = destination.get("transferPlan") if isinstance(destination.get("transferPlan"), dict) else {}
+        return AgentHandoff(
+            provider_call_id=call_id,
+            target=target,
+            warm=str(plan.get("mode") or "").startswith("warm"),
+            label=_text(destination.get("description")) or _text(destination.get("message")),
+        )
 
     # ------------------------------------------------- bring-your-own trunks
     async def register_trunk(self, trunk: SipTrunk, *, secret: str) -> str:
@@ -430,6 +519,49 @@ def _transcript_from_messages(messages: Any) -> Optional[str]:
         speaker = "Assistant" if role in {"bot", "assistant"} else "Caller"
         lines.append(f"{speaker}: {text}")
     return "\n".join(lines) or None
+
+
+#: Vapi's own names for how a hand-off is performed.
+_BLIND = "blind-transfer"
+_WARM = "warm-transfer-say-summary"
+
+
+def _handoff_tool_payload(handoff: HandoffSpec) -> dict[str, Any]:
+    """The transferCall tool body for a set of destinations.
+
+    ``description`` on each destination is what the model chooses by — it is
+    the operator's sentence, verbatim. A warm destination asks Vapi to speak a
+    summary of the conversation to the person answering before the caller is
+    connected; a plain one connects immediately.
+    """
+    destinations: list[dict[str, Any]] = []
+    for item in handoff.destinations:
+        entry: dict[str, Any] = {
+            "type": "sip" if item.is_sip else "number",
+            "description": f"{item.label}: {item.description}"[:500],
+            "message": (item.message or f"One moment, I'll put you through to {item.label}.")[:300],
+            "transferPlan": {"mode": _WARM if item.warm else _BLIND},
+        }
+        if item.is_sip:
+            entry["sipUri"] = item.target
+        else:
+            entry["number"] = item.target
+        if item.warm:
+            entry["transferPlan"]["summaryPlan"] = {"enabled": True}
+        destinations.append(entry)
+    return {
+        "destinations": destinations,
+        "function": {
+            "name": "hand_off_to_person",
+            "description": (
+                "Hand the call to a person when the caller needs one. Choose the "
+                "destination whose description matches what the caller needs."
+            ),
+        },
+        "messages": [
+            {"type": "request-failed", "content": "I wasn't able to connect you just now."}
+        ],
+    }
 
 
 def _voice_override(voice: Optional[VoiceSpec]) -> Optional[dict[str, Any]]:

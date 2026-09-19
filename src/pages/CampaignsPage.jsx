@@ -6,6 +6,7 @@ import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import { LeadProgressBar } from '../components/charts';
 import VoicePicker from '../components/voice/VoicePicker';
+import HandoffEditor, { handoffComplete, handoffPayload } from '../components/handoff/HandoffEditor';
 import {
   Badge,
   Button,
@@ -289,7 +290,10 @@ export function CampaignDetailPage() {
       )}
 
       {hasRole('supervisor') && (
-        <CampaignVoiceCard campaign={data} onSaved={campaign.refetch} />
+        <>
+          <CampaignVoiceCard campaign={data} onSaved={campaign.refetch} />
+          <CampaignHandoffCard campaign={data} onSaved={campaign.refetch} />
+        </>
       )}
 
       <Card>
@@ -468,6 +472,58 @@ function CampaignVoiceCard({ campaign, onSaved }) {
   );
 }
 
+function CampaignHandoffCard({ campaign, onSaved }) {
+  const [draft, setDraft] = useState(campaign.handoff_settings || null);
+  const stored = campaign.handoff_settings || null;
+  const changed = JSON.stringify(draft) !== JSON.stringify(stored);
+  const engines = useQuery(({ signal }) => settingsApi.engines({ signal }));
+  const engine = (engines.data || []).find((item) => item.provider === campaign.provider);
+
+  const save = useMutation(
+    () => campaignsApi.update(campaign.id, { handoff_settings: handoffPayload(draft) }),
+    { onSuccess: onSaved },
+  );
+
+  return (
+    <Card>
+      <CardHeader
+        title="Hand off to a person"
+        description={
+          stored
+            ? 'Where this campaign\'s agent may transfer the call. Applies to calls placed from now on.'
+            : "This campaign uses your organisation's hand-off destinations, if any."
+        }
+        actions={
+          changed && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDraft(stored)}>
+                Reset
+              </Button>
+              <Button
+                size="sm"
+                isPending={save.isPending}
+                disabled={draft && !handoffComplete(draft)}
+                onClick={() => save.mutate().catch(() => {})}
+              >
+                Save hand-off
+              </Button>
+            </>
+          )
+        }
+      />
+      <div className="space-y-4 p-5">
+        <ErrorState error={save.error} />
+        <HandoffEditor
+          provider={campaign.provider}
+          supportsWarm={engine ? engine.supports_warm_handoff : true}
+          value={draft}
+          onChange={setDraft}
+        />
+      </div>
+    </Card>
+  );
+}
+
 function ClaimOwnershipNotice({ campaign, onClaimed }) {
   const { user, hasRole } = useAuth();
   const claim = useMutation(
@@ -579,6 +635,7 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
     agent_prompt: '',
     voice_agent_id: '',
     voice_settings: null,
+    handoff_settings: null,
     max_concurrent_calls: 5,
     calls_per_minute: 20,
     max_attempts: 3,
@@ -590,6 +647,8 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
 
   const available = settings.data?.available_voice_providers || [];
   const provider = form.provider || available[0] || '';
+  const engines = useQuery(({ signal }) => settingsApi.engines({ signal }), { enabled: open });
+  const engine = (engines.data || []).find((item) => item.provider === provider);
 
   const { mutate, isPending, error } = useMutation(
     () =>
@@ -604,6 +663,8 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
         // Omitted rather than sent as null, so a campaign with no voice of its
         // own inherits the organisation's default.
         voice_settings: form.voice_settings?.voice_id ? form.voice_settings : undefined,
+        // Omitted rather than null, so the organisation default applies.
+        handoff_settings: handoffPayload(form.handoff_settings) || undefined,
       }),
     {
       onSuccess: (campaign) => {
@@ -635,7 +696,9 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
           </Button>
           <Button
             isPending={isPending}
-            disabled={!form.name || !provider}
+            disabled={
+              !form.name || !provider || (form.handoff_settings && !handoffComplete(form.handoff_settings))
+            }
             onClick={() => mutate().catch(() => {})}
           >
             Create campaign
@@ -716,6 +779,18 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
             provider={provider}
             value={form.voice_settings}
             onChange={(voice) => setForm({ ...form, voice_settings: voice })}
+          />
+        </Field>
+
+        <Field
+          label="Hand off to a person"
+          hint="Where the agent may transfer the call. Leave empty to use your organisation's defaults."
+        >
+          <HandoffEditor
+            provider={provider}
+            supportsWarm={engine ? engine.supports_warm_handoff : true}
+            value={form.handoff_settings}
+            onChange={(handoff) => setForm({ ...form, handoff_settings: handoff })}
           />
         </Field>
 

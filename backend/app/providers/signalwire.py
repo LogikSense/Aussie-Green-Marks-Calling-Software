@@ -84,6 +84,9 @@ class SignalWireProvider:
     #: catalogue offered for a SignalWire campaign is narrowed to stock voices
     #: rather than letting the operator pick one that would fail at dial time.
     supports_custom_voices = False
+    #: The inline transfer SignalWire's agent performs is a plain connect: it
+    #: cannot brief the person first. Warm destinations are refused at save.
+    supports_warm_handoff = False
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         host = normalise_space_host(credentials.space_url or "")
@@ -188,6 +191,7 @@ class SignalWireProvider:
                 post_prompt_url=request.report_callback_url,
                 context=context,
                 voice=request.agent.voice,
+                handoff=request.agent.handoff,
             ),
         }
 

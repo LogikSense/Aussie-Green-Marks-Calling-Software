@@ -1040,3 +1040,215 @@ def test_the_carrier_key_is_stored_masked(client, alpha, crazytel):
     body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
     assert "ct_live_key" not in str(body)
     assert body["crazytel_api_key_masked"].endswith("_key")
+
+
+# ============================================================ hand-offs
+def test_engine_capabilities_are_published_from_the_adapters(client, alpha):
+    body = client.get("/api/v1/settings/engines", headers=_auth(alpha)).json()
+    by_provider = {item["provider"]: item for item in body}
+    assert by_provider["vapi"]["supports_warm_handoff"] is True
+    assert by_provider["signalwire"]["supports_warm_handoff"] is False
+
+
+def test_a_warm_handoff_is_refused_for_an_engine_that_cannot_brief(client, alpha):
+    """Refused when saved, with the way out, rather than downgraded on the call."""
+    response = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Warm on SignalWire",
+            "provider": "signalwire",
+            "handoff_settings": {
+                "destinations": [
+                    {
+                        "label": "Duty manager",
+                        "target": "sip:manager@pbx.example.com",
+                        "description": "The caller asks for a manager.",
+                        "warm": True,
+                    }
+                ]
+            },
+        },
+    )
+    assert response.status_code == 422
+    message = response.json()["error"]["message"]
+    assert "Duty manager" in message and "Vapi" in message
+
+
+def test_a_campaign_stores_and_clears_its_handoff(client, alpha):
+    created = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Hand-off",
+            "provider": "signalwire",
+            "handoff_settings": {
+                "destinations": [
+                    {
+                        "label": "Sales team",
+                        "target": "SIP:Sales@PBX.Example.com",
+                        "description": "The caller asks about pricing.",
+                    }
+                ]
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    stored = created.json()["handoff_settings"]["destinations"][0]
+    assert stored["target"] == "sip:Sales@pbx.example.com", "normalised, not echoed"
+
+    cleared = client.patch(
+        f"/api/v1/campaigns/{created.json()['id']}",
+        headers=_auth(alpha),
+        json={"handoff_settings": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["handoff_settings"] is None
+
+
+def test_a_sip_destination_with_parameters_never_reaches_storage(client, alpha):
+    response = client.post(
+        "/api/v1/campaigns",
+        headers=_auth(alpha),
+        json={
+            "name": "Smuggled",
+            "provider": "signalwire",
+            "handoff_settings": {
+                "destinations": [
+                    {
+                        "label": "Sales",
+                        "target": "sip:sales@pbx.example.com;transport=tcp",
+                        "description": "The caller asks about pricing.",
+                    }
+                ]
+            },
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_the_organisation_default_handoff_round_trips(client, alpha):
+    saved = client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={
+            "handoff_settings": {
+                "destinations": [
+                    {
+                        "label": "Reception",
+                        "target": "sip:reception@pbx.example.com",
+                        "description": "Anything the agent cannot answer.",
+                    }
+                ]
+            }
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert body["handoff_settings"]["destinations"][0]["label"] == "Reception"
+
+
+def test_an_operator_can_transfer_a_live_call_to_a_sip_address(client, alpha, api_db, monkeypatch):
+    """The third kind of place a call can go: an extension or queue on the
+    organisation's own PBX."""
+    from app.models import Call, CallStatus, CallTransferLog
+    from app.services import supervision as supervision_service
+
+    sent: dict = {}
+
+    class Twilio:
+        async def update_call(self, call_sid, *, twiml):
+            sent["call_sid"], sent["twiml"] = call_sid, twiml
+            return {"sid": call_sid}
+
+    monkeypatch.setattr(supervision_service, "get_twilio", lambda: Twilio())
+
+    call = Call(
+        tenant_id=alpha["user"]["tenant_id"],
+        provider=Provider.TWILIO,
+        provider_call_id="CA-live-1",
+        to_number="+61406511984",
+        from_number="+61345178340",
+        status=CallStatus.IN_PROGRESS,
+    )
+    api_db.add(call)
+    api_db.commit()
+
+    response = client.post(
+        "/api/v1/supervision/transfer/blind",
+        headers=_auth(alpha),
+        json={"call_id": call.id, "target_sip_uri": "sip:2001@pbx.example.com"},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "bridged"
+    assert "<Sip>sip:2001@pbx.example.com</Sip>" in sent["twiml"]
+
+    api_db.expire_all()
+    record = api_db.query(CallTransferLog).one()
+    assert record.to_sip_uri == "sip:2001@pbx.example.com"
+    assert record.from_user_id == alpha["user"]["id"]
+
+
+def test_a_transfer_names_exactly_one_target(client, alpha):
+    response = client.post(
+        "/api/v1/supervision/transfer/blind",
+        headers=_auth(alpha),
+        json={"call_id": 1, "target_phone": "+61406511984", "target_sip_uri": "sip:1@pbx.example.com"},
+    )
+    assert response.status_code == 422
+
+
+def test_the_agents_own_handoff_is_recorded_from_the_engines_transfer_update(
+    client, alpha, api_db
+):
+    """The end-of-call report only says the assistant forwarded the call; the
+    transfer-update message says where. It is authenticated the same way as
+    every other Vapi message and written once, with nobody as the actor."""
+    from app.core.security import encrypt_secret
+    from app.models import Call, CallStatus, CallTransferLog, TenantSettings
+
+    tenant_id = alpha["user"]["tenant_id"]
+    row = api_db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
+    if row is None:
+        row = TenantSettings(tenant_id=tenant_id)
+        api_db.add(row)
+    row.webhook_secret = encrypt_secret("vapi-shared-secret")
+    call = Call(
+        tenant_id=tenant_id,
+        provider=Provider.VAPI,
+        provider_call_id="vapi-call-7",
+        to_number="+61406511984",
+        status=CallStatus.IN_PROGRESS,
+    )
+    api_db.add(call)
+    api_db.commit()
+
+    payload = {
+        "message": {
+            "type": "transfer-update",
+            "call": {"id": "vapi-call-7"},
+            "destination": {
+                "type": "sip",
+                "sipUri": "sip:sales@pbx.example.com",
+                "transferPlan": {"mode": "warm-transfer-say-summary"},
+            },
+        }
+    }
+
+    unsigned = client.post("/api/v1/webhooks/vapi/status", json=payload)
+    assert unsigned.status_code == 401
+
+    for _ in range(2):  # engines redeliver
+        signed = client.post(
+            "/api/v1/webhooks/vapi/status",
+            json=payload,
+            headers={"x-vapi-secret": "vapi-shared-secret"},
+        )
+        assert signed.status_code == 200, signed.text
+
+    api_db.expire_all()
+    records = api_db.query(CallTransferLog).all()
+    assert len(records) == 1
+    assert records[0].from_user_id is None
+    assert records[0].to_sip_uri == "sip:sales@pbx.example.com"
+    assert records[0].transfer_type.value == "warm"

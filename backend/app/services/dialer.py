@@ -48,7 +48,12 @@ from app.models.enums import (
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers.base import AgentSpec
-from app.services import billing, calls as call_service, voices as voice_service
+from app.services import (
+    billing,
+    calls as call_service,
+    handoffs as handoff_service,
+    voices as voice_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -417,6 +422,7 @@ def resolve_agent(db: Session, campaign: Campaign) -> AgentSpec:
         agent_id=agent_id,
         prompt=prompt or None,
         voice=voice_service.resolve(db, campaign),
+        handoff=handoff_service.resolve(db, campaign),
     )
 
 

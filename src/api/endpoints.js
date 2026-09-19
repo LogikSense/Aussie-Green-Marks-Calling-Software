@@ -102,6 +102,8 @@ export const billing = {
 
 export const settings = {
   get: (options) => api.get('/settings', options),
+  /** What each voice engine can do, so controls disable with a reason. */
+  engines: (options) => api.get('/settings/engines', options),
   update: (payload) => api.put('/settings', payload),
   testVapi: () => api.post('/settings/test/vapi'),
   testChatwoot: () => api.post('/settings/test/chatwoot'),

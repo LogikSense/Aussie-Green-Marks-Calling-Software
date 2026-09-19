@@ -161,6 +161,7 @@ async def blind_transfer(data: TransferRequest, scope: Scope) -> dict:
         actor=scope.user,
         target_user=target_user,
         target_phone=data.target_phone,
+        target_sip_uri=data.target_sip_uri,
         notes=data.notes,
     )
     scope.commit()
@@ -169,14 +170,23 @@ async def blind_transfer(data: TransferRequest, scope: Scope) -> dict:
 
 @router.post("/transfer/warm", response_model=dict, status_code=status.HTTP_201_CREATED)
 async def warm_transfer(data: TransferRequest, scope: Scope) -> dict:
-    if data.target_user_id is None:
-        raise ValidationError("A warm transfer needs a colleague to consult.")
+    if data.target_user_id is None and not data.target_sip_uri:
+        raise ValidationError("A warm transfer needs a colleague or a SIP address to consult.")
 
     call = scope.get(Call, data.call_id, label="Call")
-    target_user = scope.get(User, data.target_user_id, label="Agent")
+    target_user = (
+        scope.get(User, data.target_user_id, label="Agent")
+        if data.target_user_id is not None
+        else None
+    )
 
     record = await supervision_service.start_warm_transfer(
-        scope.db, call=call, actor=scope.user, target_user=target_user, notes=data.notes
+        scope.db,
+        call=call,
+        actor=scope.user,
+        target_user=target_user,
+        target_sip_uri=data.target_sip_uri,
+        notes=data.notes,
     )
     scope.commit()
     return {
