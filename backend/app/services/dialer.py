@@ -38,6 +38,7 @@ from app.core.errors import PaymentRequiredError, ProviderError
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer, Suppression
 from app.models.enums import (
+    WebhookEvent,
     CallStatus,
     CampaignStatus,
     HealthStatus,
@@ -49,9 +50,11 @@ from app.models.enums import (
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers.base import AgentSpec
+from app.schemas.models import CampaignOut
 from app.services import (
     billing,
     calls as call_service,
+    events,
     handoffs as handoff_service,
     voices as voice_service,
 )
@@ -698,9 +701,20 @@ def _complete_finished_campaigns(db: Session) -> None:
         )
         .distinct()
     )
-    db.execute(
-        update(Campaign)
-        .where(Campaign.status == CampaignStatus.RUNNING, Campaign.id.notin_(unfinished))
-        .values(status=CampaignStatus.COMPLETED, completed_at=datetime.now(timezone.utc))
-    )
+    # Selected then updated, rather than one bulk UPDATE, because each
+    # completion is an event the organisation asked to hear about.
+    finished = db.execute(
+        select(Campaign).where(
+            Campaign.status == CampaignStatus.RUNNING, Campaign.id.notin_(unfinished)
+        )
+    ).scalars().all()
+    now = datetime.now(timezone.utc)
+    for campaign in finished:
+        campaign.status = CampaignStatus.COMPLETED
+        campaign.completed_at = now
+        db.flush()
+        events.emit(
+            db, tenant_id=campaign.tenant_id, event=WebhookEvent.CAMPAIGN_COMPLETED,
+            data=events.as_json(CampaignOut.model_validate(campaign)),
+        )
     db.commit()

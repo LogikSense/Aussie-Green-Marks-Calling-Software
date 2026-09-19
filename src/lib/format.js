@@ -260,6 +260,18 @@ export const NUMBER_TYPE_LABELS = {
   'special-rate': 'Special rate (1300)',
 };
 
+export const DELIVERY_STATUS_LABELS = {
+  pending: 'Waiting to send',
+  delivered: 'Delivered',
+  failed: 'Failed',
+};
+
+export const DELIVERY_STATUS_TONES = {
+  pending: 'caution',
+  delivered: 'positive',
+  failed: 'critical',
+};
+
 export const CALL_DIRECTION_LABELS = {
   outbound: 'Outbound',
   inbound: 'Inbound',

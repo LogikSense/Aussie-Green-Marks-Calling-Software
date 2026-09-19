@@ -76,6 +76,34 @@ class NumberInboundPolicy(StrEnum):
     NONE = "none"
 
 
+class WebhookEvent(StrEnum):
+    """What an organisation can be told about, as it happens.
+
+    Named ``object.past_tense``: each is a fact that has already occurred, never
+    a request. The catalogue is the enum — adding one here is what makes it
+    exist for the picker, the emitter and the delivery log alike.
+    """
+
+    CALL_COMPLETED = "call.completed"
+    CALL_HANDED_OFF = "call.handed_off"
+    CAMPAIGN_STARTED = "campaign.started"
+    CAMPAIGN_PAUSED = "campaign.paused"
+    CAMPAIGN_COMPLETED = "campaign.completed"
+    CONTACT_CREATED = "contact.created"
+    CONTACTS_IMPORTED = "contacts.imported"
+    NUMBER_ROTATED = "number.rotated"
+    WALLET_LOW = "wallet.low"
+    #: Sent on demand from Settings so an endpoint can be proven before any
+    #: real event depends on it.
+    WEBHOOK_TEST = "webhook.test"
+
+
+class WebhookDeliveryStatus(StrEnum):
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
 class CampaignStatus(StrEnum):
     DRAFT = "draft"
     RUNNING = "running"

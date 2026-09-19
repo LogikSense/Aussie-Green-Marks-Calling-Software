@@ -39,6 +39,8 @@ from app.models.enums import (
     SuppressionReason,
     TransactionStatus,
     TransactionType,
+    WebhookDeliveryStatus,
+    WebhookEvent,
 )
 from app.core.phone import normalise_phone
 from app.schemas.common import Schema
@@ -870,6 +872,11 @@ class TenantSettingsOut(Schema):
     voice_settings: Optional[VoiceSettings] = None
     #: The organisation-wide hand-off destinations, likewise.
     handoff_settings: Optional[HandoffSettings] = None
+    #: Events the organisation's webhook receives. Null means every event.
+    webhook_events: Optional[list[WebhookEvent]] = None
+    #: True once a webhook secret is stored; the value itself is never returned.
+    webhook_secret_set: bool = False
+    low_balance_threshold: Decimal = Decimal("0")
 
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
@@ -907,13 +914,50 @@ class TenantSettingsUpdate(Schema):
     voice_settings: Optional[VoiceSettings] = None
     #: Send null to clear the organisation hand-off destinations.
     handoff_settings: Optional[HandoffSettings] = None
+    #: Which events to send. Null (or omitted when never set) means all.
+    webhook_events: Optional[list[WebhookEvent]] = None
+    low_balance_threshold: Optional[Annotated[Decimal, Field(ge=0, le=1_000_000)]] = None
 
     # Write-only. Omit to leave unchanged; send "" to clear.
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
+    #: Signs every delivery. Give the same value to the receiving system.
+    webhook_secret: Optional[Annotated[str, Field(max_length=512)]] = None
     elevenlabs_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crazytel_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+
+
+# =============================================================== webhooks
+class WebhookEventOut(Schema):
+    event: WebhookEvent
+    description: str
+
+
+class WebhookDeliveryOut(Schema):
+    id: int
+    event_id: str
+    event: WebhookEvent
+    url: str
+    status: WebhookDeliveryStatus
+    attempts: int
+    next_attempt_at: Optional[datetime]
+    last_attempt_at: Optional[datetime]
+    last_status_code: Optional[int]
+    last_error: Optional[str]
+    delivered_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+
+
+class WebhookDeliveryDetailOut(WebhookDeliveryOut):
+    payload: dict[str, Any]
+
+
+class WebhookTestOut(Schema):
+    delivered: bool
+    status_code: Optional[int]
+    error: Optional[str]
+    delivery_id: int
 
 
 # =============================================================== api keys

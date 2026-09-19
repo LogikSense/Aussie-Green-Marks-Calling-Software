@@ -35,10 +35,11 @@ from app.core.errors import PermissionDeniedError
 from app.core.phone import normalise_phone
 from app.models.calling import Call
 from app.models.crm import Customer, CustomerNote, Suppression
-from app.models.enums import Role
+from app.models.enums import Role, WebhookEvent
 from app.models.telephony import CallTransferLog
 from app.models.tenancy import User
 from app.providers.outcomes import describe
+from app.services import events
 from app.models.enums import SuppressionReason
 from app.models.telephony import PhoneNumber
 
@@ -360,6 +361,12 @@ def find_or_create_by_phone(db: Session, *, tenant_id: int, phone_e164: str) -> 
     )
     db.add(customer)
     db.flush()
+    from app.schemas.models import ContactOut
+
+    events.emit(
+        db, tenant_id=tenant_id, event=WebhookEvent.CONTACT_CREATED,
+        data=events.as_json(ContactOut.model_validate(customer)),
+    )
     return customer
 
 

@@ -18,6 +18,7 @@ from app.core.errors import NotFoundError, ConflictError, ValidationError
 from app.core.phone import normalise_phone
 from app.core.ratelimit import Limit, limiter
 from app.models.crm import Customer, CustomerNote, Suppression
+from app.models.enums import WebhookEvent
 from app.models.tenancy import User
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import (
@@ -32,7 +33,7 @@ from app.schemas.models import (
     SuppressionCreateRequest,
     SuppressionOut,
 )
-from app.services import contacts as contact_service
+from app.services import contacts as contact_service, events
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,11 @@ def create_contact(data: ContactCreateRequest, scope: Scope) -> ContactDetailOut
         status="new",
     )
     scope.add(customer)
+    scope.db.flush()
+    events.emit(
+        scope.db, tenant_id=scope.tenant_id, event=WebhookEvent.CONTACT_CREATED,
+        data=events.as_json(ContactOut.model_validate(customer)),
+    )
     scope.commit()
 
     detail = ContactDetailOut.model_validate(customer)
@@ -266,6 +272,17 @@ async def import_contacts(
         rows=rows,
         mapping=mapping,
         default_region=country,
+    )
+    events.emit(
+        scope.db, tenant_id=scope.tenant_id, event=WebhookEvent.CONTACTS_IMPORTED,
+        data={
+            "filename": file.filename,
+            "imported": report.imported,
+            "updated": report.updated,
+            "skipped": report.skipped,
+            "unreachable": report.unreachable,
+            "total": report.total,
+        },
     )
     scope.commit()
     logger.info(

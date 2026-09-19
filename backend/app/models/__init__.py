@@ -20,6 +20,8 @@ from app.models.enums import (
     NumberAssignment,
     NumberInboundPolicy,
     NumberStatus,
+    WebhookDeliveryStatus,
+    WebhookEvent,
     Provider,
     ReputationEventType,
     Role,
@@ -40,13 +42,14 @@ from app.models.telephony import (
     Queue,
     SupervisorSession,
 )
-from app.models.tenancy import AuditLog, Tenant, TenantSettings, User
+from app.models.tenancy import AuditLog, Tenant, TenantSettings, User, WebhookDelivery
 
 __all__ = [
     "Base",
     # tenancy
     "Tenant",
     "TenantSettings",
+    "WebhookDelivery",
     "User",
     "AuditLog",
     # auth
@@ -82,6 +85,8 @@ __all__ = [
     "NumberAssignment",
     "NumberInboundPolicy",
     "NumberStatus",
+    "WebhookDeliveryStatus",
+    "WebhookEvent",
     "Provider",
     "ReputationEventType",
     "Role",

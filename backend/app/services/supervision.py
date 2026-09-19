@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import ConflictError, NotFoundError, ProviderError, ValidationError
 from app.models.calling import Call
 from app.models.enums import (
+    WebhookEvent,
     CallStatus,
     SupervisorMode,
     SupervisorSessionStatus,
@@ -41,6 +42,7 @@ from app.models.enums import (
 from app.models.telephony import CallTransferLog, Queue, SupervisorSession
 from app.models.tenancy import AuditLog, User
 from app.providers.base import AgentHandoff
+from app.services import events
 from app.providers.markup import VoiceResponse, client_identity, e164, sip_uri
 from app.providers.registry import get_twilio
 
@@ -320,7 +322,27 @@ async def blind_transfer(
     record.status = TransferStatus.BRIDGED
     record.completed_at = datetime.now(timezone.utc)
     db.flush()
+    _emit_handoff(db, call=call, record=record)
     return record
+
+
+def _emit_handoff(db: Session, *, call: Call, record: CallTransferLog) -> None:
+    events.emit(
+        db,
+        tenant_id=call.tenant_id,
+        event=WebhookEvent.CALL_HANDED_OFF,
+        data={
+            "call_id": call.id,
+            "contact_id": call.customer_id,
+            "campaign_id": call.campaign_id,
+            "transfer_id": record.id,
+            "transfer_type": record.transfer_type.value,
+            "target": record.to_sip_uri or record.to_phone_e164
+            or (f"user:{record.to_user_id}" if record.to_user_id else None),
+            "by_agent": record.from_user_id is None,
+            "at": (record.completed_at or datetime.now(timezone.utc)).isoformat(),
+        },
+    )
 
 
 async def start_warm_transfer(
@@ -399,6 +421,8 @@ async def complete_warm_transfer(
                 response.dial_client(agent_identity(target), caller_id=call.from_number)
             await twilio.update_call(record.provider_call_sid, twiml=response.to_xml())
             record.status = TransferStatus.BRIDGED
+            record.completed_at = datetime.now(timezone.utc)
+            _emit_handoff(db, call=call, record=record)
         else:
             await set_hold(db, call=call, on_hold=False)
             record.status = TransferStatus.CANCELLED
@@ -446,6 +470,7 @@ def record_agent_handoff(db: Session, *, call: Call, handoff: AgentHandoff) -> O
     logger.info(
         "agent_handoff call_id=%s target=%s warm=%s", call.id, handoff.target, handoff.warm
     )
+    _emit_handoff(db, call=call, record=record)
     return record
 
 

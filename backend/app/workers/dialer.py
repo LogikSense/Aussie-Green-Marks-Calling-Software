@@ -31,7 +31,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.calling import CampaignLead
 from app.models.enums import LeadStatus
-from app.services import dialer, numbers as number_service, reconciliation
+from app.services import dialer, numbers as number_service, reconciliation, webhooks as webhook_service
 
 logger = logging.getLogger(__name__)
 
@@ -184,8 +184,24 @@ class DialerWorker:
         # webhooks still needs its calls to resolve.
         reconciled = await self._reconcile()
         await self._rotate_if_due()
+        delivered = await self._deliver_webhooks()
 
-        return result.dialled > 0 or reconciled
+        return result.dialled > 0 or reconciled or delivered
+
+    async def _deliver_webhooks(self) -> bool:
+        """Send due events. Cheap when there are none: one indexed query."""
+        try:
+            with SessionLocal() as db:
+                outcome = await webhook_service.run_delivery_pass(db)
+            if outcome.attempted:
+                logger.info(
+                    "webhook_pass worker_id=%s attempted=%s delivered=%s retried=%s failed=%s",
+                    self.worker_id, outcome.attempted, outcome.delivered, outcome.retried, outcome.failed,
+                )
+            return outcome.attempted > 0
+        except Exception:
+            logger.exception("webhook_pass_failed worker_id=%s", self.worker_id)
+            return False
 
     async def _rotate_if_due(self) -> None:
         """Score caller IDs and retire the ones that have earned it.

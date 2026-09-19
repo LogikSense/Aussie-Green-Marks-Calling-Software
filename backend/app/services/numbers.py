@@ -37,6 +37,7 @@ from app.models.enums import (
     NumberStatus,
     Provider,
     ReputationEventType,
+    WebhookEvent,
 )
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import AuditLog, TenantSettings
@@ -47,7 +48,7 @@ from app.providers.base import (
     PurchasedNumber,
 )
 from app.providers.registry import get_number_provider, number_engine
-from app.services import carriers as carrier_service, reputation
+from app.services import carriers as carrier_service, events, reputation
 
 logger = logging.getLogger(__name__)
 
@@ -410,6 +411,20 @@ async def rotate(
         },
     )
     db.flush()
+    events.emit(
+        db,
+        tenant_id=number.tenant_id,
+        event=WebhookEvent.NUMBER_ROTATED,
+        data={
+            "retired_number": retired_number,
+            "replacement_number": replacement.phone_number,
+            "replacement_number_id": replacement.id,
+            "score": score,
+            "reason": reason,
+            "purchased_new": purchased_new,
+            "automatic": actor_user_id is None,
+        },
+    )
 
     return RotationOutcome(
         rotated=True,

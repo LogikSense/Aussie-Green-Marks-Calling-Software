@@ -1329,3 +1329,132 @@ def test_an_unknown_timezone_is_refused(client, alpha):
         json={"timezone": "Mars/Olympus"},
     )
     assert response.status_code == 422
+
+
+# ============================================================ webhooks (API)
+@pytest.fixture
+def resolvable(monkeypatch):
+    """The egress guard resolves the endpoint's host before accepting it, and
+    the test host does not exist. A public address stands in for DNS; every
+    other check — scheme, port, allowlist, private-address refusal — still runs."""
+    import app.core.http as egress
+
+    monkeypatch.setattr(egress, "_resolve", lambda host: ["93.184.216.34"])
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+
+
+def test_the_event_catalogue_is_the_enum(client, alpha):
+    body = client.get("/api/v1/settings/webhooks/events", headers=_auth(alpha)).json()
+    names = {item["event"] for item in body}
+    assert "call.completed" in names and "webhook.test" in names
+    assert all(item["description"] for item in body)
+
+
+def test_choosing_events_and_a_secret_round_trips_without_exposing_the_secret(client, alpha, resolvable):
+    saved = client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={
+            "webhook_url": "https://crm.example.com/hooks",
+            "webhook_secret": "whsec_live_9f8e7d",
+            "webhook_events": ["call.completed", "wallet.low"],
+            "low_balance_threshold": "25",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert body["webhook_events"] == ["call.completed", "wallet.low"]
+    assert body["webhook_secret_set"] is True
+    assert "whsec_live_9f8e7d" not in str(body)
+    assert str(body["low_balance_threshold"]).startswith("25")
+
+
+def test_a_test_event_reports_the_endpoints_answer_and_is_logged(client, alpha, monkeypatch, resolvable):
+    from app.core.http import FetchResult
+    from app.services import webhooks as webhook_service
+
+    async def _endpoint(url, *, method, headers, content, timeout):
+        return FetchResult(status_code=204, headers={}, text="", url=url)
+
+    monkeypatch.setattr(webhook_service, "fetch", _endpoint)
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    saved = client.put("/api/v1/settings", headers=_auth(alpha), json={"webhook_url": "https://crm.example.com/hooks"})
+    assert saved.status_code == 200, saved.text
+
+    result = client.post("/api/v1/settings/webhooks/test", headers=_auth(alpha))
+    assert result.status_code == 200, result.text
+    assert result.json()["delivered"] is True
+    assert result.json()["status_code"] == 204
+
+    log = client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(alpha)).json()
+    assert log["total"] == 1
+    assert log["items"][0]["event"] == "webhook.test"
+    assert log["items"][0]["status"] == "delivered"
+
+    detail = client.get(
+        f"/api/v1/settings/webhooks/deliveries/{log['items'][0]['id']}", headers=_auth(alpha)
+    ).json()
+    assert detail["payload"]["event"] == "webhook.test"
+
+
+def test_a_test_without_an_endpoint_says_so(client, alpha):
+    response = client.post("/api/v1/settings/webhooks/test", headers=_auth(alpha))
+    assert response.status_code == 422
+    assert "webhook URL" in response.json()["error"]["message"]
+
+
+def test_redelivering_queues_it_again(client, alpha, api_db, monkeypatch):
+    from app.models import WebhookDelivery, WebhookDeliveryStatus, WebhookEvent
+
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    row = WebhookDelivery(
+        tenant_id=alpha["user"]["tenant_id"], event_id="evt-1", event=WebhookEvent.CALL_COMPLETED,
+        url="https://crm.example.com/hooks", payload={"id": "evt-1"},
+        status=WebhookDeliveryStatus.FAILED, attempts=8, last_error="gave up",
+    )
+    api_db.add(row)
+    api_db.commit()
+
+    response = client.post(
+        f"/api/v1/settings/webhooks/deliveries/{row.id}/redeliver", headers=_auth(alpha)
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["attempts"] == 0
+
+
+def test_the_delivery_log_is_admin_only_and_tenant_scoped(client, alpha, beta, api_db):
+    from app.models import WebhookDelivery, WebhookDeliveryStatus, WebhookEvent
+
+    row = WebhookDelivery(
+        tenant_id=alpha["user"]["tenant_id"], event_id="evt-2", event=WebhookEvent.CALL_COMPLETED,
+        url="https://crm.example.com/hooks", payload={}, status=WebhookDeliveryStatus.DELIVERED,
+    )
+    api_db.add(row)
+    api_db.commit()
+
+    assert client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(beta)).json()["total"] == 0
+    assert client.get(f"/api/v1/settings/webhooks/deliveries/{row.id}", headers=_auth(beta)).status_code == 404
+
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "agent-wh@example.com", "password": "Thunder-Valley-42", "role": "agent"},
+    )
+    agent = client.post("/api/v1/auth/login", json={"email": "agent-wh@example.com", "password": "Thunder-Valley-42"}).json()
+    assert client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(agent)).status_code == 403
+
+
+def test_creating_a_contact_raises_contact_created(client, alpha, api_db, monkeypatch, resolvable):
+    from app.models import WebhookDelivery, WebhookEvent
+
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    saved = client.put("/api/v1/settings", headers=_auth(alpha), json={"webhook_url": "https://crm.example.com/hooks"})
+    assert saved.status_code == 200, saved.text
+    created = client.post(
+        "/api/v1/contacts", headers=_auth(alpha), json={"first_name": "Marcus", "phone": "+61406511984"}
+    ).json()
+
+    api_db.expire_all()
+    (delivery,) = api_db.query(WebhookDelivery).filter(WebhookDelivery.event == WebhookEvent.CONTACT_CREATED).all()
+    assert delivery.payload["data"]["id"] == created["id"]
+    assert delivery.payload["data"]["phone_e164"] == "+61406511984"

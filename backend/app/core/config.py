@@ -143,6 +143,14 @@ class Settings(BaseSettings):
     rotation_interval_seconds: int = 900
     rotation_max_per_tenant_per_day: int = 2
 
+    # Outbound webhook delivery. Attempts are spaced by exponential backoff
+    # with jitter from the base delay up to the ceiling; after the maximum the
+    # delivery is marked failed and left for an operator to redeliver.
+    webhook_max_attempts: int = 8
+    webhook_backoff_base_seconds: int = 30
+    webhook_backoff_max_seconds: int = 21600
+    webhook_timeout_seconds: float = 10.0
+
     # ---------------------------------------------------------- normalisers
     @field_validator(
         "cors_allowed_origins",

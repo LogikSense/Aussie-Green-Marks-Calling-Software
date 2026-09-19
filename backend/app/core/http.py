@@ -168,9 +168,14 @@ async def fetch(
     headers: Optional[Mapping[str, str]] = None,
     params: Optional[Mapping[str, Any]] = None,
     json_body: Optional[Any] = None,
+    content: Optional[bytes] = None,
     timeout: Optional[float] = None,
 ) -> FetchResult:
-    """Perform a validated outbound request, re-checking every redirect hop."""
+    """Perform a validated outbound request, re-checking every redirect hop.
+
+    ``content`` sends exact bytes. A signed webhook must sign what is sent,
+    and re-serialising JSON on the way out would change the bytes.
+    """
     current = validate_url(url)
     request_timeout = timeout or settings.outbound_http_timeout_seconds
 
@@ -186,6 +191,7 @@ async def fetch(
                 headers=dict(headers or {}),
                 params=dict(params or {}),
                 json=json_body,
+                content=content,
             )
 
             if response.is_redirect and hop < MAX_REDIRECTS:
@@ -197,6 +203,7 @@ async def fetch(
                 # in practice; follow as GET, matching browser behaviour.
                 method = "GET"
                 json_body = None
+                content = None
                 continue
 
             if response.is_redirect:

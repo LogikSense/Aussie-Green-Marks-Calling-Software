@@ -112,6 +112,11 @@ export const settings = {
   engines: (options) => api.get('/settings/engines', options),
   update: (payload) => api.put('/settings', payload),
   testVapi: () => api.post('/settings/test/vapi'),
+  webhookEvents: (options) => api.get('/settings/webhooks/events', options),
+  webhookDeliveries: (query, options) => api.get('/settings/webhooks/deliveries', { ...options, query }),
+  webhookDelivery: (id, options) => api.get(`/settings/webhooks/deliveries/${id}`, options),
+  redeliverWebhook: (id) => api.post(`/settings/webhooks/deliveries/${id}/redeliver`),
+  testWebhook: () => api.post('/settings/webhooks/test'),
   testChatwoot: () => api.post('/settings/test/chatwoot'),
 };
 

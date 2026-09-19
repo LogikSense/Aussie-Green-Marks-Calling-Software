@@ -31,6 +31,7 @@ from app.core.errors import ConflictError, NotFoundError, ProviderError, Validat
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer
 from app.models.enums import (
+    WebhookEvent,
     CallDirection,
     CallOutcome,
     CallStatus,
@@ -39,9 +40,9 @@ from app.models.enums import (
 )
 from app.models.telephony import PhoneNumber
 from app.providers.base import AgentSpec, CallSnapshot, OutboundCallRequest
-from app.providers.outcomes import classify
+from app.providers.outcomes import classify, describe
 from app.providers.registry import get_voice_provider
-from app.services import billing, reputation
+from app.services import billing, events, reputation
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +296,12 @@ def finalise(db: Session, *, call: Call) -> None:
             customer.last_contacted_at = call.ended_at or datetime.now(timezone.utc)
 
     db.flush()
+    events.emit(
+        db,
+        tenant_id=call.tenant_id,
+        event=WebhookEvent.CALL_COMPLETED,
+        data=call_event_data(call),
+    )
 
 
 def _advance_lead(db: Session, *, call: Call) -> None:
@@ -342,6 +349,25 @@ def _advance_lead(db: Session, *, call: Call) -> None:
 
 
 # ------------------------------------------------------------------- lookups
+def call_event_data(call: Call) -> dict:
+    """A call as a receiver sees it: the list shape plus the summary.
+
+    The transcript is deliberately not included — it can be long, and an
+    endpoint that wants it fetches the call by id.
+    """
+    from app.schemas.models import CallOut
+
+    out = CallOut.model_validate(call)
+    out.outcome_label = (
+        describe(call.provider_ended_reason, duration_seconds=call.duration_seconds)
+        if call.outcome
+        else None
+    )
+    data = events.as_json(out)
+    data["summary"] = call.summary
+    return data
+
+
 def find_by_provider_call_id(
     db: Session, *, provider: Provider, provider_call_id: str
 ) -> Optional[Call]:

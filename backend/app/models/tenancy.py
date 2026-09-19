@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import (
@@ -18,8 +19,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.db.enum_type import enum_column
-from app.db.types import JSONType, UTCDateTime
-from app.models.enums import Role, TenantStatus
+from app.db.types import JSONType, Money, UTCDateTime
+from app.models.enums import Role, TenantStatus, WebhookDeliveryStatus, WebhookEvent
 
 
 def role_column(default: Role = Role.AGENT) -> Mapped[Role]:
@@ -131,6 +132,13 @@ class TenantSettings(TimestampMixin, Base):
     chatwoot_access_token: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     chatwoot_webhook_secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
 
+    # Outbound webhooks. Which events this organisation wants; null means all.
+    webhook_events: Mapped[Optional[list]] = mapped_column(JSONType, nullable=True)
+    #: Balance at or below which ``wallet.low`` is raised. Zero means never.
+    low_balance_threshold: Mapped[Decimal] = mapped_column(
+        Money, default=Decimal("0"), server_default="0", nullable=False
+    )
+
     # Caller-ID reputation policy
     auto_rotation_enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
@@ -140,6 +148,50 @@ class TenantSettings(TimestampMixin, Base):
     )
 
     tenant: Mapped[Tenant] = relationship()
+
+
+class WebhookDelivery(Base):
+    """One attempt-series to tell an organisation's endpoint about one event.
+
+    Durable on purpose: an event is written here inside the transaction that
+    produced it, so a tenant endpoint that is down, slow or misconfigured loses
+    nothing — the worker keeps trying on a backoff, and the operator can see
+    every attempt and redeliver by hand. ``url`` is the endpoint as it was when
+    the event happened; changing the setting later does not rewrite history.
+    """
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_status_next_attempt_at", "status", "next_attempt_at"),
+        Index("ix_webhook_deliveries_tenant_id_created_at", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    #: Stable identifier the receiver can deduplicate on; retries reuse it.
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    event: Mapped[WebhookEvent] = mapped_column(enum_column(WebhookEvent, length=48), nullable=False)
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+    status: Mapped[WebhookDeliveryStatus] = mapped_column(
+        enum_column(WebhookDeliveryStatus, length=16),
+        default=WebhookDeliveryStatus.PENDING,
+        server_default=WebhookDeliveryStatus.PENDING.value,
+        nullable=False,
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    last_attempt_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    last_status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    #: Why the last attempt did not count as delivered, in words.
+    last_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, server_default=func.now(), nullable=False
+    )
 
 
 class AuditLog(Base):

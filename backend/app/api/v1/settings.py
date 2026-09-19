@@ -7,34 +7,44 @@ endpoint returned every API key in full to the browser on page load.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from decimal import Decimal
+from typing import Annotated, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Query
+
+from sqlalchemy import func, select
 
 from app.core.config import settings as app_settings
 from app.core.deps import AdminScope, Scope
 from app.core.errors import ValidationError
 from app.core.http import validate_url
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
-from app.models.enums import Provider
-from app.models.tenancy import TenantSettings
+from app.models.enums import Provider, WebhookDeliveryStatus, WebhookEvent
+from app.models.tenancy import TenantSettings, WebhookDelivery
 from app.providers.registry import (
     VOICE_ENGINES,
     configured_number_providers,
     configured_voice_providers,
 )
 from app.schemas.common import Acknowledged
+from app.schemas.common import Page, PageParams
 from app.schemas.models import (
     EngineCapabilitiesOut,
     TenantSettingsOut,
     TenantSettingsUpdate,
     VoiceSettings,
+    WebhookDeliveryDetailOut,
+    WebhookDeliveryOut,
+    WebhookEventOut,
+    WebhookTestOut,
 )
 from app.services import (
     carriers as carrier_service,
     chatwoot as chatwoot_service,
+    events,
     handoffs as handoff_service,
     voices as voice_service,
+    webhooks as webhook_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,6 +75,9 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         min_health_threshold=row.min_health_threshold,
         voice_settings=row.voice_settings,
         handoff_settings=row.handoff_settings,
+        webhook_events=[WebhookEvent(item) for item in row.webhook_events] if row.webhook_events is not None else None,
+        webhook_secret_set=bool(decrypt_secret(row.webhook_secret)),
+        low_balance_threshold=row.low_balance_threshold or Decimal("0"),
         vapi_api_key_masked=mask_secret(decrypt_secret(row.vapi_api_key)),
         elevenlabs_api_key_masked=mask_secret(decrypt_secret(row.elevenlabs_api_key)),
         crazytel_api_key_masked=mask_secret(decrypt_secret(row.crazytel_api_key)),
@@ -199,10 +212,15 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         scope.db.flush()
         await handoff_service.sync_engine_for_tenant(scope.db, scope.tenant_id)
 
+    if "webhook_events" in payload:
+        chosen = payload.pop("webhook_events")
+        row.webhook_events = [item.value for item in chosen] if chosen is not None else None
+
     for field in (
         "vapi_api_key",
         "crm_api_key",
         "chatwoot_access_token",
+        "webhook_secret",
         "elevenlabs_api_key",
         "crazytel_api_key",
     ):
@@ -216,6 +234,80 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
     scope.commit()
     logger.info("settings_updated tenant_id=%s fields=%s", scope.tenant_id, sorted(data.model_dump(exclude_unset=True)))
     return _to_out(scope, row)
+
+
+# ---------------------------------------------------------------- webhooks
+@router.get("/webhooks/events", response_model=list[WebhookEventOut])
+def list_webhook_events(scope: Scope) -> list[WebhookEventOut]:
+    """The catalogue: every event this platform can send, with what it means."""
+    return [
+        WebhookEventOut(event=event, description=events.EVENT_DESCRIPTIONS[event])
+        for event in WebhookEvent
+    ]
+
+
+@router.get("/webhooks/deliveries", response_model=Page[WebhookDeliveryOut])
+def list_webhook_deliveries(
+    scope: AdminScope,
+    params: Annotated[PageParams, Depends()],
+    status_filter: Optional[WebhookDeliveryStatus] = Query(None, alias="status"),
+    event: Optional[WebhookEvent] = None,
+) -> Page[WebhookDeliveryOut]:
+    query = scope.query(WebhookDelivery)
+    if status_filter is not None:
+        query = query.where(WebhookDelivery.status == status_filter)
+    if event is not None:
+        query = query.where(WebhookDelivery.event == event)
+    total = scope.db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    rows = scope.db.execute(
+        query.order_by(WebhookDelivery.created_at.desc(), WebhookDelivery.id.desc())
+        .offset(params.offset).limit(params.limit)
+    ).scalars().all()
+    return Page.of([WebhookDeliveryOut.model_validate(row) for row in rows], total=total, params=params)
+
+
+@router.get("/webhooks/deliveries/{delivery_id}", response_model=WebhookDeliveryDetailOut)
+def get_webhook_delivery(delivery_id: int, scope: AdminScope) -> WebhookDeliveryDetailOut:
+    row = scope.get(WebhookDelivery, delivery_id, label="Delivery")
+    return WebhookDeliveryDetailOut.model_validate(row)
+
+
+@router.post("/webhooks/deliveries/{delivery_id}/redeliver", response_model=WebhookDeliveryOut)
+def redeliver_webhook(delivery_id: int, scope: AdminScope) -> WebhookDeliveryOut:
+    """Queue an event again from attempt one — after fixing the endpoint."""
+    row = scope.get(WebhookDelivery, delivery_id, label="Delivery")
+    webhook_service.redeliver(row)
+    scope.commit()
+    from app.workers.dialer import request_pass
+
+    request_pass()
+    return WebhookDeliveryOut.model_validate(row)
+
+
+@router.post("/webhooks/test", response_model=WebhookTestOut)
+async def test_webhook(scope: AdminScope) -> WebhookTestOut:
+    """Send a test event now and report what the endpoint said.
+
+    Delivered inline rather than queued, so the operator sees the answer on
+    the same click; it is recorded like any other delivery.
+    """
+    delivery = events.emit(
+        scope.db,
+        tenant_id=scope.tenant_id,
+        event=WebhookEvent.WEBHOOK_TEST,
+        data={"message": "If you can read this, the endpoint and secret are set up correctly."},
+        force=True,
+    )
+    if delivery is None:
+        raise ValidationError("Add a webhook URL first.")
+    delivered = await webhook_service.deliver(scope.db, delivery)
+    scope.commit()
+    return WebhookTestOut(
+        delivered=delivered,
+        status_code=delivery.last_status_code,
+        error=delivery.last_error,
+        delivery_id=delivery.id,
+    )
 
 
 @router.post("/test/vapi", response_model=Acknowledged)
