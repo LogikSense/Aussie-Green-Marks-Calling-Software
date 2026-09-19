@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -85,4 +86,10 @@ def readiness() -> dict:
     checks["dialer"] = "enabled" if settings.dialer_enabled else "disabled"
 
     ready = checks["database"] == "ok"
-    return {"ready": ready, "checks": checks}
+    # A probe that answers 200 while unready is a probe nothing can act on:
+    # an orchestrator or load balancer routes on the status code, not the
+    # body. 503 is what "do not send me traffic" looks like to them.
+    return JSONResponse(
+        {"ready": ready, "checks": checks},
+        status_code=status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE,
+    )

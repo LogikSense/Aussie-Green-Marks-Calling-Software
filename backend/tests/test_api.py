@@ -1528,3 +1528,33 @@ def test_rules_are_written_by_admins_and_read_by_supervisors(client, alpha):
 def test_contact_statuses_are_the_organisations_own(client, alpha):
     client.post("/api/v1/contacts", headers=_auth(alpha), json={"first_name": "A", "phone": "+61406511984"})
     assert client.get("/api/v1/contacts/statuses", headers=_auth(alpha)).json() == ["new"]
+
+
+# ============================================================ probes
+def test_liveness_needs_nothing(client):
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_readiness_answers_503_when_the_database_is_gone(client, monkeypatch):
+    """An orchestrator routes on the status code, not the body."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.api.v1 import router as probes
+
+    class Broken:
+        def connect(self):
+            raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(probes, "engine", Broken())
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 503
+    assert response.json()["ready"] is False
+    assert response.json()["checks"]["database"] == "unavailable"
+
+
+def test_readiness_answers_200_when_ready(client):
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 200
+    assert response.json()["ready"] is True
