@@ -33,6 +33,7 @@ from app.schemas.models import (
     VoiceSettings,
 )
 from app.services import (
+    campaign_leads,
     events,
     handoffs as handoff_service,
     stats as stats_service,
@@ -364,34 +365,9 @@ def add_leads(campaign_id: int, data: AddLeadsRequest, scope: SupervisorScope) -
         raise ValidationError("Choose contacts to add, or select all contacts.")
 
     candidates = scope.db.execute(query).scalars().all()
-    existing = {
-        lead_customer_id
-        for (lead_customer_id,) in scope.db.execute(
-            select(CampaignLead.customer_id).where(CampaignLead.campaign_id == campaign_id)
-        ).all()
-    }
-
-    added = already = unreachable = 0
-    for customer in candidates:
-        if customer.id in existing:
-            already += 1
-            continue
-        if not customer.phone_e164:
-            unreachable += 1
-            continue
-        scope.add(
-            CampaignLead(
-                campaign_id=campaign.id,
-                customer_id=customer.id,
-                status=LeadStatus.PENDING,
-            )
-        )
-        added += 1
-
+    result = campaign_leads.add_contacts(scope.db, campaign=campaign, customers=candidates)
     scope.commit()
-    return AddLeadsResult(
-        added=added, already_present=already, skipped_unreachable=unreachable
-    )
+    return result
 
 
 @router.delete("/{campaign_id}/leads/{lead_id}", response_model=Acknowledged)

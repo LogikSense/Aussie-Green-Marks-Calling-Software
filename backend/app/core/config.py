@@ -151,6 +151,10 @@ class Settings(BaseSettings):
     webhook_backoff_max_seconds: int = 21600
     webhook_timeout_seconds: float = 10.0
 
+    # Rules. A ceiling per organisation, because every rule is evaluated on
+    # every matching event inside the transaction that produced it.
+    automation_max_rules_per_tenant: int = 50
+
     # ---------------------------------------------------------- normalisers
     @field_validator(
         "cors_allowed_origins",

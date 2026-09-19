@@ -20,7 +20,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
 from app.db.enum_type import enum_column
 from app.db.types import JSONType, Money, UTCDateTime
-from app.models.enums import Role, TenantStatus, WebhookDeliveryStatus, WebhookEvent
+from app.models.enums import (
+    AutomationAction,
+    AutomationRunOutcome,
+    Role,
+    TenantStatus,
+    WebhookDeliveryStatus,
+    WebhookEvent,
+)
 
 
 def role_column(default: Role = Role.AGENT) -> Mapped[Role]:
@@ -192,6 +199,74 @@ class WebhookDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, server_default=func.now(), nullable=False
     )
+
+
+class AutomationRule(TimestampMixin, Base):
+    """When *event* happens, if *conditions* hold, do *action*.
+
+    Deliberately not a workflow engine: one event, a flat list of conditions
+    that must all hold, one action from a short list of things the product
+    already does. That covers "voicemail twice → move to the follow-up
+    campaign" without a designer nobody asked for, and every rule can be read
+    in one sentence.
+    """
+
+    __tablename__ = "automation_rules"
+    __table_args__ = (
+        Index("ix_automation_rules_tenant_id_event_enabled", "tenant_id", "event", "enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    event: Mapped[WebhookEvent] = mapped_column(enum_column(WebhookEvent, length=48), nullable=False)
+    #: ``[{"field": "outcome", "op": "eq", "value": "voicemail"}, ...]`` — all
+    #: must hold. Shape owned by ``app.schemas.models.RuleCondition``.
+    conditions: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    action: Mapped[AutomationAction] = mapped_column(enum_column(AutomationAction, length=32), nullable=False)
+    #: What the action needs: a campaign id, a status, a reason.
+    action_params: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    last_run_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
+
+class AutomationRun(Base):
+    """One evaluation of one rule against one event, and what came of it.
+
+    Kept so an operator can answer "why didn't my rule fire?" from the screen
+    rather than from the logs: every event the rule was offered is here, with
+    whether the conditions held and what the action did.
+    """
+
+    __tablename__ = "automation_runs"
+    __table_args__ = (
+        Index("ix_automation_runs_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_automation_runs_rule_id_created_at", "rule_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("automation_rules.id", ondelete="CASCADE"), nullable=False
+    )
+    event: Mapped[WebhookEvent] = mapped_column(enum_column(WebhookEvent, length=48), nullable=False)
+    #: The event's stable id, shared with its webhook delivery when one exists.
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    outcome: Mapped[AutomationRunOutcome] = mapped_column(
+        enum_column(AutomationRunOutcome, length=16), nullable=False
+    )
+    #: What happened, in words: which condition failed, what the action did,
+    #: or why it could not.
+    detail: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, server_default=func.now(), nullable=False)
 
 
 class AuditLog(Base):

@@ -260,6 +260,30 @@ export const NUMBER_TYPE_LABELS = {
   'special-rate': 'Special rate (1300)',
 };
 
+export const AUTOMATION_ACTION_LABELS = {
+  add_to_campaign: 'Add the contact to a campaign',
+  set_contact_status: "Set the contact's status",
+  add_to_do_not_call: 'Add the contact to the do-not-call list',
+  send_webhook: 'Send this event to the webhook',
+};
+
+export const CONDITION_OPERATOR_LABELS = {
+  eq: 'is',
+  neq: 'is not',
+  in: 'is one of',
+  not_in: 'is not one of',
+  gt: 'is more than',
+  gte: 'is at least',
+  lt: 'is less than',
+  lte: 'is at most',
+  contains: 'contains',
+  exists: 'is present',
+  not_exists: 'is absent',
+};
+
+export const RUN_OUTCOME_LABELS = { skipped: 'Conditions not met', applied: 'Applied', failed: 'Failed' };
+export const RUN_OUTCOME_TONES = { skipped: 'neutral', applied: 'positive', failed: 'critical' };
+
 export const DELIVERY_STATUS_LABELS = {
   pending: 'Waiting to send',
   delivered: 'Delivered',

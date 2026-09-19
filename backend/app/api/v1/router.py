@@ -12,6 +12,7 @@ from app.db.session import engine
 from app.api.v1 import (
     api_keys,
     auth,
+    automations,
     billing,
     calls,
     campaigns,
@@ -43,6 +44,7 @@ api_router.include_router(supervision.router)
 api_router.include_router(inbox.router)
 api_router.include_router(telephony.router)
 api_router.include_router(voices.router)
+api_router.include_router(automations.router)
 api_router.include_router(webhooks.router)
 
 

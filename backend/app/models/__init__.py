@@ -10,6 +10,8 @@ from app.models.billing import Transaction, Wallet
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer, CustomerNote, Suppression
 from app.models.enums import (
+    AutomationAction,
+    AutomationRunOutcome,
     Attestation,
     CallDirection,
     CallOutcome,
@@ -42,13 +44,25 @@ from app.models.telephony import (
     Queue,
     SupervisorSession,
 )
-from app.models.tenancy import AuditLog, Tenant, TenantSettings, User, WebhookDelivery
+from app.models.tenancy import (
+    AuditLog,
+    AutomationRule,
+    AutomationRun,
+    Tenant,
+    TenantSettings,
+    User,
+    WebhookDelivery,
+)
 
 __all__ = [
     "Base",
     # tenancy
     "Tenant",
     "TenantSettings",
+    "AutomationRule",
+    "AutomationRun",
+    "AutomationAction",
+    "AutomationRunOutcome",
     "WebhookDelivery",
     "User",
     "AuditLog",

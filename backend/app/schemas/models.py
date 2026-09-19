@@ -24,6 +24,8 @@ from pydantic import Field, field_validator, model_validator
 
 from app.models.enums import (
     Attestation,
+    AutomationAction,
+    AutomationRunOutcome,
     CallDirection,
     CallOutcome,
     CallStatus,
@@ -958,6 +960,94 @@ class WebhookTestOut(Schema):
     status_code: Optional[int]
     error: Optional[str]
     delivery_id: int
+
+
+# =============================================================== automations
+CONDITION_OPERATORS = ("eq", "neq", "in", "not_in", "gt", "gte", "lt", "lte", "contains", "exists", "not_exists")
+
+
+class RuleCondition(Schema):
+    """One test against a field of the event's data. All of a rule's hold."""
+
+    #: Dot path into the event data, e.g. ``outcome`` or ``progress.total_leads``.
+    field: Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$")]
+    op: Annotated[str, Field(max_length=16)]
+    #: Absent for exists / not_exists. A list for in / not_in.
+    value: Optional[Any] = None
+
+    @field_validator("op")
+    @classmethod
+    def _known_operator(cls, value: str) -> str:
+        if value not in CONDITION_OPERATORS:
+            raise ValueError(f"Unknown operator {value!r}. Choose one of {', '.join(CONDITION_OPERATORS)}.")
+        return value
+
+    @model_validator(mode="after")
+    def _value_shape(self) -> "RuleCondition":
+        if self.op in ("in", "not_in") and not isinstance(self.value, list):
+            raise ValueError(f"{self.op} needs a list of values.")
+        if self.op in ("exists", "not_exists") and self.value is not None:
+            raise ValueError(f"{self.op} takes no value.")
+        if self.op in ("gt", "gte", "lt", "lte") and not isinstance(self.value, (int, float)):
+            raise ValueError(f"{self.op} needs a number.")
+        return self
+
+
+class AutomationRuleCreate(Schema):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    enabled: bool = True
+    event: WebhookEvent
+    conditions: Annotated[list[RuleCondition], Field(max_length=10)] = Field(default_factory=list)
+    action: AutomationAction
+    action_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AutomationRuleUpdate(Schema):
+    name: Optional[Annotated[str, Field(min_length=1, max_length=120)]] = None
+    enabled: Optional[bool] = None
+    event: Optional[WebhookEvent] = None
+    conditions: Optional[Annotated[list[RuleCondition], Field(max_length=10)]] = None
+    action: Optional[AutomationAction] = None
+    action_params: Optional[dict[str, Any]] = None
+
+
+class AutomationRuleOut(Schema):
+    id: int
+    name: str
+    enabled: bool
+    event: WebhookEvent
+    conditions: list[RuleCondition]
+    action: AutomationAction
+    action_params: dict[str, Any]
+    last_run_at: Optional[datetime]
+    run_count: int
+    created_at: Optional[datetime] = None
+
+
+class AutomationRunOut(Schema):
+    id: int
+    rule_id: int
+    event: WebhookEvent
+    event_id: str
+    outcome: AutomationRunOutcome
+    detail: Optional[str]
+    created_at: Optional[datetime] = None
+
+
+class EventFieldOut(Schema):
+    """A field a rule may test, for one event, read from the event's schema."""
+
+    path: str
+    type: str
+
+
+class AutomationEventOut(Schema):
+    event: WebhookEvent
+    description: str
+    fields: list[EventFieldOut]
+    #: Which actions make sense for this event — a contact action needs an
+    #: event that carries a contact.
+    actions: list[AutomationAction]
 
 
 # =============================================================== api keys

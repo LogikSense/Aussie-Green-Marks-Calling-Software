@@ -31,6 +31,7 @@ export const contacts = {
   get: (id, options) => api.get(`/contacts/${id}`, options),
   create: (payload) => api.post('/contacts', payload),
   update: (id, payload) => api.patch(`/contacts/${id}`, payload),
+  statuses: (options) => api.get('/contacts/statuses', options),
   history: (id, query, options) => api.get(`/contacts/${id}/history`, { ...options, query }),
   notes: (id, query, options) => api.get(`/contacts/${id}/notes`, { ...options, query }),
   addNote: (id, body) => api.post(`/contacts/${id}/notes`, { body }),
@@ -99,6 +100,15 @@ export const carriers = {
   states: (provider, country, options) =>
     api.get(`/carriers/${provider}/states`, { ...options, query: { country } }),
   balance: (provider, options) => api.get(`/carriers/${provider}/balance`, options),
+};
+
+export const automations = {
+  events: (options) => api.get('/automations/events', options),
+  list: (query, options) => api.get('/automations', { ...options, query }),
+  create: (payload) => api.post('/automations', payload),
+  update: (id, payload) => api.patch(`/automations/${id}`, payload),
+  remove: (id) => api.delete(`/automations/${id}`),
+  runs: (query, options) => api.get('/automations/runs', { ...options, query }),
 };
 
 export const billing = {

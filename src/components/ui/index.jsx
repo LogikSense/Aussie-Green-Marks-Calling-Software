@@ -133,6 +133,25 @@ export function Field({ label, hint, error, required, children, className }) {
   );
 }
 
+/**
+ * A titled group of controls — several buttons, a row of selects.
+ *
+ * Not a `Field`: `Field` is a `<label>`, and a label names its first labelable
+ * descendant, so a button inside one is announced by the field's title rather
+ * than its own text. Screen readers and the tests both heard "Saved
+ * destinations" for a button that said "Sales team". A `<fieldset>` with a
+ * legend groups without renaming.
+ */
+export function FieldGroup({ label, hint, children, className }) {
+  return (
+    <fieldset className={cn('space-y-1.5 border-0 p-0', className)}>
+      <legend className="text-sm font-medium">{label}</legend>
+      {children}
+      {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+    </fieldset>
+  );
+}
+
 export const inputClass = cn(
   'w-full rounded-xl border border-border bg-background px-3 py-2 text-sm',
   'placeholder:text-muted-foreground',

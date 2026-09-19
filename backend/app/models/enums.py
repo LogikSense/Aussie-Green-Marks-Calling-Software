@@ -104,6 +104,28 @@ class WebhookDeliveryStatus(StrEnum):
     FAILED = "failed"
 
 
+class AutomationAction(StrEnum):
+    """What a rule may do. Each is something the product already does by hand;
+    a rule just does it when an event says so. Nothing here reaches outside
+    the organisation's own data, and nothing here raises another event — so a
+    rule cannot trigger a rule, and there is no loop to guard against."""
+
+    ADD_TO_CAMPAIGN = "add_to_campaign"
+    SET_CONTACT_STATUS = "set_contact_status"
+    ADD_TO_DO_NOT_CALL = "add_to_do_not_call"
+    #: Deliver this event to the organisation's webhook even if it is not one
+    #: of the events they subscribed to.
+    SEND_WEBHOOK = "send_webhook"
+
+
+class AutomationRunOutcome(StrEnum):
+    #: The conditions did not hold for this event.
+    SKIPPED = "skipped"
+    APPLIED = "applied"
+    #: The action could not be performed; the reason is on the run.
+    FAILED = "failed"
+
+
 class CampaignStatus(StrEnum):
     DRAFT = "draft"
     RUNNING = "running"

@@ -1458,3 +1458,73 @@ def test_creating_a_contact_raises_contact_created(client, alpha, api_db, monkey
     (delivery,) = api_db.query(WebhookDelivery).filter(WebhookDelivery.event == WebhookEvent.CONTACT_CREATED).all()
     assert delivery.payload["data"]["id"] == created["id"]
     assert delivery.payload["data"]["phone_e164"] == "+61406511984"
+
+
+# ============================================================ automations (API)
+def test_a_rule_reads_the_catalogue_and_round_trips(client, alpha):
+    catalogue = client.get("/api/v1/automations/events", headers=_auth(alpha)).json()
+    call_event = next(item for item in catalogue if item["event"] == "call.completed")
+    assert any(field["path"] == "outcome" for field in call_event["fields"])
+
+    campaign = client.post(
+        "/api/v1/campaigns", headers=_auth(alpha), json={"name": "Follow-up", "provider": "signalwire"}
+    ).json()
+    created = client.post(
+        "/api/v1/automations",
+        headers=_auth(alpha),
+        json={
+            "name": "Voicemail → follow-up",
+            "event": "call.completed",
+            "conditions": [{"field": "outcome", "op": "in", "value": ["voicemail", "no_answer"]}],
+            "action": "add_to_campaign",
+            "action_params": {"campaign_id": campaign["id"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["action_params"] == {"campaign_id": campaign["id"]}
+    assert body["conditions"][0]["op"] == "in"
+
+    listed = client.get("/api/v1/automations", headers=_auth(alpha)).json()
+    assert listed["total"] == 1
+
+    paused = client.patch(f"/api/v1/automations/{body['id']}", headers=_auth(alpha), json={"enabled": False})
+    assert paused.json()["enabled"] is False
+
+    assert client.delete(f"/api/v1/automations/{body['id']}", headers=_auth(alpha)).status_code == 200
+
+
+def test_a_rule_with_a_bad_condition_or_action_is_refused(client, alpha):
+    bad_condition = client.post(
+        "/api/v1/automations", headers=_auth(alpha),
+        json={"name": "x", "event": "call.completed", "conditions": [{"field": "outcome", "op": "like", "value": "v"}],
+              "action": "send_webhook"},
+    )
+    assert bad_condition.status_code == 422
+
+    wrong_event = client.post(
+        "/api/v1/automations", headers=_auth(alpha),
+        json={"name": "x", "event": "wallet.low", "action": "set_contact_status", "action_params": {"status": "hot"}},
+    )
+    assert wrong_event.status_code == 422
+    assert "does not name a contact" in wrong_event.json()["error"]["message"]
+
+
+def test_rules_are_written_by_admins_and_read_by_supervisors(client, alpha):
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "sup-rules@example.com", "password": "Thunder-Valley-42", "role": "supervisor"},
+    )
+    supervisor = client.post("/api/v1/auth/login", json={"email": "sup-rules@example.com", "password": "Thunder-Valley-42"}).json()
+
+    assert client.get("/api/v1/automations", headers=_auth(supervisor)).status_code == 200
+    refused = client.post(
+        "/api/v1/automations", headers=_auth(supervisor),
+        json={"name": "x", "event": "call.completed", "action": "send_webhook"},
+    )
+    assert refused.status_code == 403
+
+
+def test_contact_statuses_are_the_organisations_own(client, alpha):
+    client.post("/api/v1/contacts", headers=_auth(alpha), json={"first_name": "A", "phone": "+61406511984"})
+    assert client.get("/api/v1/contacts/statuses", headers=_auth(alpha)).json() == ["new"]

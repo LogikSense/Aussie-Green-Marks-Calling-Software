@@ -51,9 +51,9 @@ describe('presets', () => {
     open();
     // The campaign's own destination (only it has "Sales team") and the one
     // both sets share, which must appear once.
-    const sales = await screen.findByText('Sales team');
-    expect(sales.closest('button')).not.toBeNull();
-    await waitFor(() => expect(screen.getAllByText('Duty manager')).toHaveLength(1));
+    // The button is named by its own text, not by the group's title.
+    await screen.findByRole('button', { name: 'Sales team' });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Duty manager' })).toHaveLength(1));
   });
 
   it('a preset fills the target and, for a warm destination, the mode', async () => {

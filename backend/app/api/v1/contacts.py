@@ -95,6 +95,22 @@ def list_contacts(
     return Page.of([_to_out(row) for row in rows], total=total, params=params)
 
 
+@router.get("/statuses", response_model=list[str])
+def list_statuses(scope: Scope) -> list[str]:
+    """The contact statuses this organisation actually uses, most common first.
+
+    Status is free text — an organisation's own vocabulary — so the choices
+    offered anywhere are the ones in its data, not a list kept in code.
+    """
+    rows = scope.db.execute(
+        select(Customer.status, func.count(Customer.id))
+        .where(Customer.tenant_id == scope.tenant_id)
+        .group_by(Customer.status)
+        .order_by(func.count(Customer.id).desc(), Customer.status)
+    ).all()
+    return [status for status, _count in rows if status]
+
+
 @router.get("/{contact_id}", response_model=ContactDetailOut)
 def get_contact(contact_id: int, scope: Scope) -> ContactDetailOut:
     customer = scope.get(Customer, contact_id, label="Contact")

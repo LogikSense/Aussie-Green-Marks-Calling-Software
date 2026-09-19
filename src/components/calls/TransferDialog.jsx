@@ -9,7 +9,7 @@ import {
 import { useAuth } from '../../auth/AuthProvider';
 import { useMutation, useQuery } from '../../hooks/useApi';
 import { formatPhone } from '../../lib/format';
-import { Button, Dialog, ErrorState, Field, Input, Select, Textarea } from '../ui';
+import { Button, Dialog, ErrorState, Field, FieldGroup, Input, Select, Textarea } from '../ui';
 
 /**
  * Handing a live call to a person.
@@ -163,7 +163,7 @@ export default function TransferDialog({ open, onClose, callId, campaignId, onTr
         {!consulting && (
           <>
             {presets.length > 0 && (
-              <Field label="Saved destinations">
+              <FieldGroup label="Saved destinations">
                 <div className="flex flex-wrap gap-2">
                   {presets.map((destination) => (
                     <Button
@@ -178,7 +178,7 @@ export default function TransferDialog({ open, onClose, callId, campaignId, onTr
                     </Button>
                   ))}
                 </div>
-              </Field>
+              </FieldGroup>
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
