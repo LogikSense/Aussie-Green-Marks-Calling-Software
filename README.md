@@ -91,7 +91,8 @@ Worth knowing:
   outbound (results are then polled, arriving within about a minute), **required
   for inbound AI transcripts and for answering inbound calls at all**.
 * `OUTBOUND_HTTP_ALLOWED_HOSTS` — the only hosts the server will call at a
-  tenant's request (contact-source imports, **webhook endpoints**). Empty denies
+  tenant's request (contact-source imports, **webhook endpoints**, each
+  organisation's **Chatwoot** host such as `app.chatwoot.com`). Empty denies
   all; that is the safe default, not a misconfiguration.
 * `REDIS_URL` — shared rate limits across instances. Without it limits are per
   process, which is fine for one process and not for production.

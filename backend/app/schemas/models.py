@@ -883,6 +883,11 @@ class TenantSettingsOut(Schema):
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
     chatwoot_access_token_masked: str = ""
+    #: True once Chatwoot's webhook secret is stored; the value is never returned.
+    chatwoot_webhook_secret_set: bool = False
+    #: The address to register as a webhook in Chatwoot. Empty until the
+    #: deployment has a public HTTPS origin.
+    chatwoot_webhook_url: str = ""
     elevenlabs_api_key_masked: str = ""
     crazytel_api_key_masked: str = ""
     #: True when a voice catalogue can be listed at all — with this
@@ -924,6 +929,8 @@ class TenantSettingsUpdate(Schema):
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
+    #: The secret Chatwoot shows for the webhook it sends us; verifies each event.
+    chatwoot_webhook_secret: Optional[Annotated[str, Field(max_length=512)]] = None
     #: Signs every delivery. Give the same value to the receiving system.
     webhook_secret: Optional[Annotated[str, Field(max_length=512)]] = None
     elevenlabs_api_key: Optional[Annotated[str, Field(max_length=512)]] = None

@@ -367,6 +367,35 @@ export default function SettingsPage() {
           {canEdit && (
             <TestConnectionButton label="Test Chatwoot" action={settingsApi.testChatwoot} />
           )}
+
+          <div className="border-t border-border pt-4">
+            <p className="text-sm font-medium">New contacts from Chatwoot</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Chatwoot tells this platform when a contact is created or changed, so someone
+              who messages you on WhatsApp or Messenger appears here as a contact. In Chatwoot
+              go to Settings &rsaquo; Integrations &rsaquo; Webhooks, add the address below,
+              tick <span className="font-medium">contact_created</span> and{' '}
+              <span className="font-medium">contact_updated</span>, and paste the secret
+              Chatwoot shows into the field underneath.
+            </p>
+          </div>
+          <Field
+            label="Webhook address"
+            hint={
+              data.chatwoot_webhook_url
+                ? 'Register this address in Chatwoot.'
+                : 'Available once an administrator sets the server\u2019s public HTTPS address.'
+            }
+          >
+            <Input value={data.chatwoot_webhook_url || ''} readOnly className="font-mono" />
+          </Field>
+          <SecretField
+            label="Webhook secret"
+            masked={data.chatwoot_webhook_secret_set ? '••••••••' : ''}
+            disabled={!canEdit}
+            value={secrets.chatwoot_webhook_secret}
+            onChange={(value) => setSecrets({ ...secrets, chatwoot_webhook_secret: value })}
+          />
         </div>
       </Card>
 
