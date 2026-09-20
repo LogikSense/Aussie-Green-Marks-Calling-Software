@@ -8,8 +8,10 @@ from app.db.base import Base
 from app.models.auth import ApiKey, PasswordResetToken, RefreshToken
 from app.models.billing import Transaction, Wallet
 from app.models.calling import Call, Campaign, CampaignLead
-from app.models.crm import Customer, Suppression
+from app.models.crm import Customer, CustomerNote, Suppression
 from app.models.enums import (
+    AutomationAction,
+    AutomationRunOutcome,
     Attestation,
     CallDirection,
     CallOutcome,
@@ -17,7 +19,11 @@ from app.models.enums import (
     CampaignStatus,
     HealthStatus,
     LeadStatus,
+    NumberAssignment,
+    NumberInboundPolicy,
     NumberStatus,
+    WebhookDeliveryStatus,
+    WebhookEvent,
     Provider,
     ReputationEventType,
     Role,
@@ -38,13 +44,26 @@ from app.models.telephony import (
     Queue,
     SupervisorSession,
 )
-from app.models.tenancy import AuditLog, Tenant, TenantSettings, User
+from app.models.tenancy import (
+    AuditLog,
+    AutomationRule,
+    AutomationRun,
+    Tenant,
+    TenantSettings,
+    User,
+    WebhookDelivery,
+)
 
 __all__ = [
     "Base",
     # tenancy
     "Tenant",
     "TenantSettings",
+    "AutomationRule",
+    "AutomationRun",
+    "AutomationAction",
+    "AutomationRunOutcome",
+    "WebhookDelivery",
     "User",
     "AuditLog",
     # auth
@@ -53,6 +72,7 @@ __all__ = [
     "ApiKey",
     # crm
     "Customer",
+    "CustomerNote",
     "Suppression",
     # calling
     "Campaign",
@@ -76,7 +96,11 @@ __all__ = [
     "CampaignStatus",
     "HealthStatus",
     "LeadStatus",
+    "NumberAssignment",
+    "NumberInboundPolicy",
     "NumberStatus",
+    "WebhookDeliveryStatus",
+    "WebhookEvent",
     "Provider",
     "ReputationEventType",
     "Role",

@@ -20,20 +20,24 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError, ProviderError, ValidationError
 from app.core.phone import normalise_phone
 from app.models.enums import (
     Attestation,
     HealthStatus,
+    NumberAssignment,
+    NumberInboundPolicy,
     NumberStatus,
     Provider,
     ReputationEventType,
+    WebhookEvent,
 )
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import AuditLog, TenantSettings
@@ -44,7 +48,7 @@ from app.providers.base import (
     PurchasedNumber,
 )
 from app.providers.registry import get_number_provider, number_engine
-from app.services import carriers as carrier_service, reputation
+from app.services import carriers as carrier_service, events, reputation
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +145,7 @@ def _record_purchase(
         country=bought.country,
         capabilities=dict(bought.capabilities) if bought.capabilities else None,
         assigned_to_user_id=assigned_to_user_id,
-        assignment_type="primary" if assigned_to_user_id else None,
+        assignment_type=NumberAssignment.AGENT.value if assigned_to_user_id else None,
         status=NumberStatus.ACTIVE,
         is_spare=is_spare,
         # No score, no attestation: both are earned from evidence.
@@ -263,6 +267,31 @@ async def refresh_attestation(db: Session, *, number: PhoneNumber) -> Optional[A
     return info.level
 
 
+# ------------------------------------------------------------------- inbound
+def set_inbound_policy(db: Session, *, number: PhoneNumber, policy: NumberInboundPolicy) -> None:
+    """Decide what answers this number.
+
+    The AI can answer only where something can run it: the carrier's own
+    network (SignalWire), or a voice engine the number has been bridged to.
+    A person needs someone to ring. Refused with the reason rather than saved
+    and discovered on the first call.
+    """
+    if policy is NumberInboundPolicy.AI:
+        can_host = number_engine(number.provider).hosts_inbound_agent
+        if not can_host and not number.voice_engine_number_id:
+            raise ValidationError(
+                f"{number.provider.value} cannot run the AI agent on an inbound call, "
+                "and this number is not connected to a voice engine. Use a SignalWire "
+                "or Crazytel number for AI-answered inbound, or set this one to ring a person."
+            )
+    if policy is NumberInboundPolicy.PERSON and number.assigned_to_user_id is None:
+        raise ValidationError(
+            "Assign this number to a person first, so there is someone to ring."
+        )
+    number.inbound_policy = policy
+    db.flush()
+
+
 # ------------------------------------------------------------------- rotation
 def rotation_policy(db: Session, tenant_id: int) -> tuple[bool, int]:
     row = db.execute(
@@ -337,7 +366,8 @@ async def rotate(
             )
 
     replacement.assigned_to_user_id = number.assigned_to_user_id
-    replacement.assignment_type = number.assignment_type or "primary"
+    # The replacement is for whoever the retired number was for.
+    replacement.assignment_type = number.assignment_type
     replacement.is_spare = False
     db.flush()
 
@@ -381,6 +411,20 @@ async def rotate(
         },
     )
     db.flush()
+    events.emit(
+        db,
+        tenant_id=number.tenant_id,
+        event=WebhookEvent.NUMBER_ROTATED,
+        data={
+            "retired_number": retired_number,
+            "replacement_number": replacement.phone_number,
+            "replacement_number_id": replacement.id,
+            "score": score,
+            "reason": reason,
+            "purchased_new": purchased_new,
+            "automatic": actor_user_id is None,
+        },
+    )
 
     return RotationOutcome(
         rotated=True,
@@ -388,6 +432,85 @@ async def rotate(
         retired_number=retired_number,
         replacement_number=replacement.phone_number,
         score=score,
+    )
+
+
+@dataclass(frozen=True)
+class RotationPassResult:
+    examined: int = 0
+    rotated: int = 0
+    #: Numbers that were due but whose organisation had reached its daily cap.
+    capped: int = 0
+    failed: int = 0
+
+
+def rotations_today(db: Session, tenant_id: int) -> int:
+    """Rotations this organisation has had in the last 24 hours, by anyone.
+
+    Counted from the audit trail rather than a counter of our own: the trail
+    already records every rotation, manual or automatic, and spend is spend
+    whoever triggered it.
+    """
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    return db.execute(
+        select(func.count(AuditLog.id)).where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.action == "NUMBER_ROTATED",
+            AuditLog.created_at >= since,
+        )
+    ).scalar_one()
+
+
+async def run_rotation_pass(db: Session) -> RotationPassResult:
+    """Retire every caller ID whose reputation has earned it.
+
+    The policy (on/off, threshold) is each organisation's; the judgement is
+    :func:`should_rotate`, the same one the manual endpoint uses, so automatic
+    and manual rotation can never disagree about whether a number is due. The
+    daily cap is checked per number so one pass cannot blow through it.
+    """
+    candidates = (
+        db.execute(
+            select(PhoneNumber)
+            .outerjoin(TenantSettings, TenantSettings.tenant_id == PhoneNumber.tenant_id)
+            .where(
+                PhoneNumber.status == NumberStatus.ACTIVE,
+                PhoneNumber.is_spare.is_(False),
+                # No settings row means the default policy, which is on.
+                or_(TenantSettings.id.is_(None), TenantSettings.auto_rotation_enabled.is_(True)),
+            )
+            .order_by(PhoneNumber.tenant_id, PhoneNumber.id)
+        )
+        .scalars()
+        .all()
+    )
+
+    result = RotationPassResult(examined=len(candidates))
+    rotated = capped = failed = 0
+    cap = settings.rotation_max_per_tenant_per_day
+
+    for number in candidates:
+        due, _reason, _score = should_rotate(db, number)
+        if not due:
+            continue
+        if rotations_today(db, number.tenant_id) >= cap:
+            capped += 1
+            logger.warning(
+                "rotation_capped tenant_id=%s number_id=%s cap=%s", number.tenant_id, number.id, cap
+            )
+            continue
+        try:
+            outcome = await rotate(db, number=number, actor_user_id=None)
+        except Exception:
+            failed += 1
+            logger.exception("rotation_pass_number_failed number_id=%s", number.id)
+            continue
+        if outcome.rotated:
+            rotated += 1
+            db.commit()
+
+    return RotationPassResult(
+        examined=result.examined, rotated=rotated, capped=capped, failed=failed
     )
 
 

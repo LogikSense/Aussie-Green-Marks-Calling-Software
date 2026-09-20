@@ -78,6 +78,35 @@ class Customer(TimestampMixin, Base):
         return f"{self.first_name} {self.last_name}".strip()
 
 
+class CustomerNote(TimestampMixin, Base):
+    """Something a person wrote about a contact.
+
+    Notes are *data about* the customer, never instruction to the agent: they
+    are not passed into any prompt or context, because a note that reads
+    "always offer the discount" must not become one. The author is kept so a
+    note can be attributed and, by its author or an administrator, removed.
+    """
+
+    __tablename__ = "customer_notes"
+    __table_args__ = (
+        Index("ix_customer_notes_customer_id_created_at", "customer_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False
+    )
+    author_user_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+
+    customer: Mapped["Customer"] = relationship()
+
+
 class Suppression(Base):
     """Numbers this tenant must not call.
 

@@ -133,6 +133,25 @@ export function Field({ label, hint, error, required, children, className }) {
   );
 }
 
+/**
+ * A titled group of controls — several buttons, a row of selects.
+ *
+ * Not a `Field`: `Field` is a `<label>`, and a label names its first labelable
+ * descendant, so a button inside one is announced by the field's title rather
+ * than its own text. Screen readers and the tests both heard "Saved
+ * destinations" for a button that said "Sales team". A `<fieldset>` with a
+ * legend groups without renaming.
+ */
+export function FieldGroup({ label, hint, children, className }) {
+  return (
+    <fieldset className={cn('space-y-1.5 border-0 p-0', className)}>
+      <legend className="text-sm font-medium">{label}</legend>
+      {children}
+      {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+    </fieldset>
+  );
+}
+
 export const inputClass = cn(
   'w-full rounded-xl border border-border bg-background px-3 py-2 text-sm',
   'placeholder:text-muted-foreground',
@@ -377,7 +396,7 @@ export function Pagination({ total, limit, offset, onNext, onPrevious }) {
 }
 
 // -------------------------------------------------------------------- dialog
-export function Dialog({ open, onClose, title, description, children, footer }) {
+export function Dialog({ open, onClose, title, description, children, footer, size = 'md' }) {
   React.useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event) => {
@@ -406,7 +425,10 @@ export function Dialog({ open, onClose, title, description, children, footer }) 
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden"
+        className={cn(
+          'relative z-10 flex max-h-[90vh] w-full flex-col overflow-hidden',
+          size === 'lg' ? 'max-w-3xl' : 'max-w-lg',
+        )}
       >
         <CardHeader title={title} description={description} />
         <div className="flex-1 overflow-y-auto px-6 py-4">{children}</div>

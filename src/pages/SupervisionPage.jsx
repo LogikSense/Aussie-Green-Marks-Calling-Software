@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Ear, Mic, PhoneForwarded, Radio, ShieldAlert } from 'lucide-react';
 import { supervision as supervisionApi } from '../api/endpoints';
+import TransferDialog from '../components/calls/TransferDialog';
 import { useMutation, useQuery } from '../hooks/useApi';
 import {
   Badge,
@@ -154,6 +155,7 @@ export default function SupervisionPage() {
 
 function LiveCallCard({ call, session, onChanged }) {
   const [pendingMode, setPendingMode] = useState(null);
+  const [transferOpen, setTransferOpen] = useState(false);
   const supervise = useMutation(
     (mode) => supervisionApi.start(call.call_id, mode),
     { onSuccess: onChanged },
@@ -227,11 +229,22 @@ function LiveCallCard({ call, session, onChanged }) {
         ))}
       </div>
 
-      <div className="mt-3 flex justify-end">
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <Button variant="outline" size="sm" onClick={() => setTransferOpen(true)}>
+          <PhoneForwarded className="h-4 w-4" aria-hidden /> Transfer
+        </Button>
         <Button as={Link} to={`/calls/${call.call_id}`} variant="ghost" size="sm">
           Open call
         </Button>
       </div>
+
+      <TransferDialog
+        open={transferOpen}
+        onClose={() => setTransferOpen(false)}
+        callId={call.call_id}
+        campaignId={call.campaign_id}
+        onTransferred={onChanged}
+      />
     </Card>
   );
 }

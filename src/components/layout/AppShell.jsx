@@ -19,6 +19,7 @@ import {
   UsersRound,
   Settings as SettingsIcon,
   X,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useTheme } from '../../context/ThemeContext';
@@ -68,6 +69,7 @@ const NAV_SECTIONS = [
     items: [
       { to: '/billing', label: 'Billing', icon: CreditCard },
       { to: '/team', label: 'Team', icon: UsersRound, role: 'admin' },
+      { to: '/rules', label: 'Rules', icon: Zap, role: 'supervisor' },
       { to: '/api-keys', label: 'API keys', icon: KeyRound },
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
     ],

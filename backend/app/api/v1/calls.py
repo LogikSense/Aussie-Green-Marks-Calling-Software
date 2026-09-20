@@ -14,7 +14,7 @@ from app.core.phone import normalise_phone
 from app.core.ratelimit import DIAL_PER_TENANT, limiter
 from app.models.calling import Call, Campaign
 from app.models.crm import Customer
-from app.models.enums import CallOutcome, CallStatus, Provider
+from app.models.enums import CallDirection, CallOutcome, CallStatus, Provider
 from app.models.tenancy import TenantSettings
 from app.providers.base import AgentSpec
 from app.providers.outcomes import describe
@@ -52,9 +52,13 @@ def list_calls(
     contact_id: Optional[int] = None,
     outcome: Optional[CallOutcome] = None,
     status_filter: Optional[CallStatus] = Query(None, alias="status"),
+    direction: Optional[CallDirection] = None,
     search: Optional[str] = Query(None, max_length=64),
 ) -> Page[CallOut]:
     query = scope.query(Call)
+
+    if direction is not None:
+        query = query.where(Call.direction == direction)
 
     if campaign_id is not None:
         query = query.where(Call.campaign_id == campaign_id)
@@ -250,16 +254,8 @@ def _default_provider(scope: Scope, settings_row: Optional[TenantSettings]) -> P
 def _resolve_agent(
     scope: Scope, data: ManualCallRequest, settings_row: Optional[TenantSettings]
 ) -> AgentSpec:
-    prompt = (data.agent_prompt or "").strip()
-    agent_id = (data.voice_agent_id or "").strip()
-    if settings_row is not None:
-        prompt = prompt or (settings_row.ai_agent_prompt or "").strip()
-        agent_id = agent_id or (settings_row.vapi_assistant_id or "").strip()
-    return AgentSpec(
-        agent_id=agent_id or None,
-        prompt=prompt or None,
-        # A manual call belongs to no campaign, so the organisation default is
-        # the only voice there is to fall back to.
-        voice=voice_service.resolve_for_tenant(scope.db, scope.tenant_id),
-        handoff=handoff_service.resolve_for_tenant(scope.db, scope.tenant_id),
+    # A manual call belongs to no campaign, so the organisation's agent is the
+    # whole answer, with the request's own prompt or assistant on top.
+    return dialer.resolve_tenant_agent(
+        scope.db, scope.tenant_id, prompt=data.agent_prompt, agent_id=data.voice_agent_id
     )

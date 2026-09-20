@@ -29,7 +29,9 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings as app_settings
 from app.core.errors import ConflictError, ProviderError, ValidationError
+from app.core.http import public_ipv4_addresses
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.enums import Provider
 from app.models.telephony import CarrierTrunk, PhoneNumber
@@ -229,6 +231,51 @@ async def bridge_number(
         number_id,
     )
     return BridgeResult(trunk=trunk, number=number, trunk_created=created)
+
+
+async def enable_inbound(db: Session, *, number: PhoneNumber, engine: Provider = BRIDGE_ENGINE) -> None:
+    """Let the AI answer calls *to* a bridged number.
+
+    Three parties have to agree, and they are told in dependency order: the
+    engine's trunk learns the carrier's signalling addresses (so it can match
+    the INVITE), the engine's number learns which assistant answers, and only
+    then is the carrier told to send the calls. Done in the other order, a
+    call could arrive at an engine that does not yet know what to do with it.
+    """
+    if not number.voice_engine_number_id or not number.trunk_id:
+        raise ValidationError(
+            "This number is not connected to a voice engine yet, so the AI cannot "
+            "answer it. Connect it first."
+        )
+    trunk = db.get(CarrierTrunk, number.trunk_id)
+    if trunk is None or not trunk.voice_engine_credential_id:
+        raise ConflictError("The trunk this number uses is missing its engine registration.")
+
+    settings_row = db.execute(
+        select(TenantSettings).where(TenantSettings.tenant_id == number.tenant_id)
+    ).scalar_one_or_none()
+    assistant_id = ((settings_row.vapi_assistant_id or "").strip() if settings_row else "") or None
+    if not assistant_id:
+        raise ValidationError(
+            "Set the organisation's Vapi assistant under Settings first — it is what "
+            "answers inbound calls on this number."
+        )
+
+    voice = get_voice_provider(db, number.tenant_id, engine)
+    carrier = get_number_provider(db, number.tenant_id, number.provider)
+    if not hasattr(carrier, "route_to_uri"):
+        raise ValidationError(f"{number.provider.value} cannot route a number to a voice engine.")
+
+    await voice.enable_inbound(
+        trunk.voice_engine_credential_id,
+        outbound_host=trunk.host,
+        inbound_ips=public_ipv4_addresses(trunk.host),
+    )
+    await voice.set_number_assistant(number.voice_engine_number_id, assistant_id)
+    await carrier.route_to_uri(number.phone_number, sip_host=app_settings.vapi_sip_host)
+    logger.info(
+        "inbound_enabled number=%s engine=%s assistant=%s", number.phone_number, engine.value, assistant_id
+    )
 
 
 async def unbridge_number(

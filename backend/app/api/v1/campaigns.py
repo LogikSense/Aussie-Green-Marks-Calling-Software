@@ -17,7 +17,7 @@ from app.core.deps import Scope, SupervisorScope
 from app.core.errors import ConflictError, ValidationError
 from app.models.calling import Call, Campaign, CampaignLead
 from app.models.crm import Customer
-from app.models.enums import CampaignStatus, LeadStatus, Provider, Role, TERMINAL_LEAD_STATUSES
+from app.models.enums import CampaignStatus, LeadStatus, Provider, Role, TERMINAL_LEAD_STATUSES, WebhookEvent
 from app.models.tenancy import AuditLog, User
 from app.providers.registry import configured_voice_providers
 from app.schemas.common import Acknowledged, Page, PageParams
@@ -33,6 +33,8 @@ from app.schemas.models import (
     VoiceSettings,
 )
 from app.services import (
+    campaign_leads,
+    events,
     handoffs as handoff_service,
     stats as stats_service,
     voices as voice_service,
@@ -244,6 +246,11 @@ def start_campaign(campaign_id: int, scope: SupervisorScope) -> CampaignOut:
         raise ConflictError("This campaign has no owner to bill. Reassign it first.")
 
     campaign.status = CampaignStatus.RUNNING
+    scope.db.flush()
+    events.emit(
+        scope.db, tenant_id=scope.tenant_id, event=WebhookEvent.CAMPAIGN_STARTED,
+        data=events.as_json(CampaignOut.model_validate(campaign)),
+    )
     campaign.starts_at = campaign.starts_at or datetime.now(timezone.utc)
     campaign.completed_at = None
     scope.db.add(
@@ -289,6 +296,11 @@ def pause_campaign(campaign_id: int, scope: SupervisorScope) -> CampaignOut:
             entity_type="campaign",
             entity_id=str(campaign.id),
         )
+    )
+    scope.db.flush()
+    events.emit(
+        scope.db, tenant_id=scope.tenant_id, event=WebhookEvent.CAMPAIGN_PAUSED,
+        data=events.as_json(CampaignOut.model_validate(campaign)),
     )
     scope.commit()
     return _with_progress(scope, campaign)
@@ -353,34 +365,9 @@ def add_leads(campaign_id: int, data: AddLeadsRequest, scope: SupervisorScope) -
         raise ValidationError("Choose contacts to add, or select all contacts.")
 
     candidates = scope.db.execute(query).scalars().all()
-    existing = {
-        lead_customer_id
-        for (lead_customer_id,) in scope.db.execute(
-            select(CampaignLead.customer_id).where(CampaignLead.campaign_id == campaign_id)
-        ).all()
-    }
-
-    added = already = unreachable = 0
-    for customer in candidates:
-        if customer.id in existing:
-            already += 1
-            continue
-        if not customer.phone_e164:
-            unreachable += 1
-            continue
-        scope.add(
-            CampaignLead(
-                campaign_id=campaign.id,
-                customer_id=customer.id,
-                status=LeadStatus.PENDING,
-            )
-        )
-        added += 1
-
+    result = campaign_leads.add_contacts(scope.db, campaign=campaign, customers=candidates)
     scope.commit()
-    return AddLeadsResult(
-        added=added, already_present=already, skipped_unreachable=unreachable
-    )
+    return result
 
 
 @router.delete("/{campaign_id}/leads/{lead_id}", response_model=Acknowledged)

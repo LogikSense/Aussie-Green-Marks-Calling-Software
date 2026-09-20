@@ -94,6 +94,8 @@ class CrazytelProvider:
     #: this API at all — so a number here cannot dial until a voice engine has
     #: been registered against the trunk.
     requires_bridge = True
+    #: Transport only; AI inbound is reached by bridging the DID to Vapi.
+    hosts_inbound_agent = False
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         key = (credentials.api_key or "").strip()
@@ -286,6 +288,20 @@ class CrazytelProvider:
         expected rather than a gap in the integration.
         """
         return None
+
+    async def route_to_uri(self, phone_number: str, *, sip_host: str) -> bool:
+        """Send this DID's inbound calls to a SIP host, addressed by the DID.
+
+        Composed as ``sip:<national number>@<host>``: the engine identifies the
+        called number from the request URI's user part. ``uri`` is the route
+        type Crazytel documents for this; the destination string's exact
+        format is not documented beyond that and must be confirmed on a live
+        account — flagged in the build list.
+        """
+        did = _did(phone_number)
+        return await self.route_number(
+            phone_number, route=ROUTE_URI, destination=f"sip:{did}@{sip_host}"
+        )
 
     async def route_number(
         self, phone_number: str, *, route: str, destination: str

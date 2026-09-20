@@ -23,13 +23,14 @@ vi.mock('../api/endpoints', () => ({
   suppressions: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
   campaigns: { list: vi.fn(), get: vi.fn(), listLeads: vi.fn(), create: vi.fn() },
   calls: { list: vi.fn(), get: vi.fn(), sync: vi.fn(), cancel: vi.fn(), dial: vi.fn() },
-  numbers: { list: vi.fn(), providers: vi.fn(), available: vi.fn(), capabilities: vi.fn() },
+  numbers: { list: vi.fn(), providers: vi.fn(), available: vi.fn(), capabilities: vi.fn(), setInbound: vi.fn(), assign: vi.fn() },
   carriers: { registration: vi.fn(), states: vi.fn(), addAddress: vi.fn(), addOwner: vi.fn(), select: vi.fn(), balance: vi.fn() },
+  automations: { events: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), runs: vi.fn() },
   billing: { wallet: vi.fn(), transactions: vi.fn() },
-  settings: { get: vi.fn(), update: vi.fn(), engines: vi.fn() },
+  settings: { get: vi.fn(), update: vi.fn(), engines: vi.fn(), webhookEvents: vi.fn(), webhookDeliveries: vi.fn(), redeliverWebhook: vi.fn(), testWebhook: vi.fn() },
   apiKeys: { list: vi.fn(), create: vi.fn(), revoke: vi.fn() },
   stats: { overview: vi.fn(), callSeries: vi.fn(), outcomes: vi.fn(), agents: vi.fn() },
-  supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn() },
+  supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn(), blindTransfer: vi.fn(), warmTransfer: vi.fn(), completeWarmTransfer: vi.fn() },
   inbox: { conversations: vi.fn(), messages: vi.fn(), send: vi.fn() },
   voices: { list: vi.fn(), models: vi.fn() },
   telephony: { token: vi.fn(), callerIds: vi.fn() },
@@ -385,6 +386,8 @@ describe('organisation voice settings', () => {
   it('says what to do when no ElevenLabs key is available anywhere', async () => {
     endpoints.settings.get.mockResolvedValue(baseSettings);
     endpoints.settings.engines.mockResolvedValue([]);
+    endpoints.settings.webhookEvents.mockResolvedValue([]);
+    endpoints.settings.webhookDeliveries.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
 
     renderPage(<SettingsPage />);
 
@@ -402,6 +405,8 @@ describe('organisation voice settings', () => {
       voice_catalogue_available: true,
     });
     endpoints.settings.engines.mockResolvedValue([]);
+    endpoints.settings.webhookEvents.mockResolvedValue([]);
+    endpoints.settings.webhookDeliveries.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
     endpoints.voices.list.mockResolvedValue({
       voices: [],
       has_more: false,

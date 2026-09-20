@@ -4,6 +4,8 @@ import { AlertTriangle, Plus, Search, Trash2, Upload, Users } from 'lucide-react
 import { contacts as contactsApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
+import { ContactHistory, ContactNotes } from '../components/contacts/ContactPanels';
+import { cn } from '../lib/utils';
 import {
   Badge,
   Button,
@@ -41,6 +43,7 @@ export default function ContactsPage() {
   const page = usePagination(25);
   const [importOpen, setImportOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
 
   const unreachableOnly = searchParams.get('unreachable') === '1';
 
@@ -193,6 +196,7 @@ export default function ContactsPage() {
             <DataTable
               columns={columns}
               rows={rows}
+              onRowClick={setEditing}
               emptyState={
                 <EmptyState
                   icon={Users}
@@ -238,7 +242,184 @@ export default function ContactsPage() {
         onClose={() => setCreateOpen(false)}
         onCreated={query.refetch}
       />
+      <EditContactDialog
+        contact={editing}
+        onClose={() => setEditing(null)}
+        onSaved={query.refetch}
+      />
     </>
+  );
+}
+
+const CONTACT_TABS = [
+  { key: 'details', label: 'Details' },
+  { key: 'history', label: 'History' },
+  { key: 'notes', label: 'Notes' },
+];
+
+function EditContactDialog({ contact, onClose, onSaved }) {
+  const [tab, setTab] = useState('details');
+  // The form holds only what the operator has typed; untouched fields are not
+  // sent, so an edit to a name cannot re-parse (and re-classify) the phone.
+  const [form, setForm] = useState({});
+  const [result, setResult] = useState(null);
+
+  const { mutate, isPending, error, reset } = useMutation(
+    () =>
+      contactsApi.update(contact.id, {
+        ...form,
+        country: form.country || undefined,
+      }),
+    {
+      onSuccess: (saved) => {
+        setResult(saved);
+        onSaved();
+      },
+    },
+  );
+
+  const close = () => {
+    setForm({});
+    setResult(null);
+    reset();
+    onClose();
+  };
+
+  if (!contact) return null;
+  const value = (key) => (key in form ? form[key] : contact[key] ?? '');
+  const changed = Object.keys(form).length > 0;
+
+  return (
+    <Dialog
+      open={Boolean(contact)}
+      onClose={close}
+      size="lg"
+      title={`${contact.first_name} ${contact.last_name}`.trim() || 'Edit contact'}
+      description={contact.external_id}
+      footer={
+        tab !== 'details' ? (
+          <Button variant="outline" onClick={close}>
+            Close
+          </Button>
+        ) : result ? (
+          <Button onClick={close}>Done</Button>
+        ) : (
+          <>
+            <Button variant="outline" onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              isPending={isPending}
+              disabled={!changed}
+              onClick={() => mutate().catch(() => {})}
+            >
+              Save changes
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className="mb-4 flex gap-1 border-b border-border" role="tablist">
+        {CONTACT_TABS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            onClick={() => setTab(item.key)}
+            className={cn(
+              '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+              tab === item.key
+                ? 'border-primary font-medium text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'history' ? (
+        <ContactHistory contactId={contact.id} />
+      ) : tab === 'notes' ? (
+        <ContactNotes contactId={contact.id} />
+      ) : result ? (
+        <div className="space-y-3 text-sm">
+          <p className="font-medium">Contact updated.</p>
+          {result.phone_e164 ? (
+            <p className="text-muted-foreground">
+              Their number reads as{' '}
+              <span className="font-medium tabular-nums text-foreground">
+                {formatPhone(result.phone_e164)}
+              </span>{' '}
+              ({result.phone_country}).
+            </p>
+          ) : (
+            <p className="text-amber-700 dark:text-amber-400">{result.unreachable_reason}</p>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <ErrorState error={error} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="First name" required>
+              <Input
+                required
+                value={value('first_name')}
+                onChange={(event) => setForm({ ...form, first_name: event.target.value })}
+              />
+            </Field>
+            <Field label="Last name">
+              <Input
+                value={value('last_name')}
+                onChange={(event) => setForm({ ...form, last_name: event.target.value })}
+              />
+            </Field>
+          </div>
+          <Field
+            label="Phone"
+            hint={
+              contact.phone_e164
+                ? `Currently ${formatPhone(contact.phone_e164)}`
+                : 'This contact cannot be dialled until the number is corrected.'
+            }
+          >
+            <Input
+              value={'phone' in form ? form.phone : contact.phone_raw}
+              onChange={(event) => setForm({ ...form, phone: event.target.value })}
+            />
+          </Field>
+          {'phone' in form && (
+            <Field label="Country" hint="Only needed for a number written in local format.">
+              <Select
+                value={form.country || ''}
+                onChange={(event) => setForm({ ...form, country: event.target.value })}
+              >
+                {COUNTRY_OPTIONS.map((option) => (
+                  <option key={option.code} value={option.code}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <Field label="Email">
+            <Input
+              type="email"
+              value={value('email')}
+              onChange={(event) => setForm({ ...form, email: event.target.value })}
+            />
+          </Field>
+          <Field label="Timezone" hint="Where the contact is. Calls are timed to it.">
+            <Input
+              value={value('timezone')}
+              placeholder="Australia/Sydney"
+              onChange={(event) => setForm({ ...form, timezone: event.target.value })}
+            />
+          </Field>
+        </div>
+      )}
+    </Dialog>
   );
 }
 

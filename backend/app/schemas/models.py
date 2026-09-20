@@ -24,12 +24,16 @@ from pydantic import Field, field_validator, model_validator
 
 from app.models.enums import (
     Attestation,
+    AutomationAction,
+    AutomationRunOutcome,
     CallDirection,
     CallOutcome,
     CallStatus,
     CampaignStatus,
     HealthStatus,
     LeadStatus,
+    NumberAssignment,
+    NumberInboundPolicy,
     NumberStatus,
     Provider,
     Role,
@@ -37,6 +41,8 @@ from app.models.enums import (
     SuppressionReason,
     TransactionStatus,
     TransactionType,
+    WebhookDeliveryStatus,
+    WebhookEvent,
 )
 from app.core.phone import normalise_phone
 from app.schemas.common import Schema
@@ -191,6 +197,89 @@ class ContactCreateRequest(Schema):
     country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
     email: Optional[Annotated[str, Field(max_length=255)]] = None
     timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+
+
+class NoteOut(Schema):
+    id: int
+    body: str
+    author_user_id: Optional[int]
+    #: Resolved at read time; a note outlives a deactivated author.
+    author_name: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class NoteCreateRequest(Schema):
+    body: Annotated[str, Field(min_length=1, max_length=5000)]
+
+    @field_validator("body")
+    @classmethod
+    def _trimmed(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A note needs some text.")
+        return value
+
+
+class ContactHistoryItemOut(Schema):
+    """One thing that happened with a contact, whatever kind of thing.
+
+    A single flat shape rather than one class per kind: the timeline renders
+    them in one list, ordered by ``at``, and the optional fields are exactly
+    those the kind carries. ``kind`` is what the interface switches on.
+    """
+
+    kind: str  # "call" | "handoff" | "note"
+    at: datetime
+    # call
+    call_id: Optional[int] = None
+    direction: Optional[CallDirection] = None
+    outcome: Optional[CallOutcome] = None
+    outcome_label: Optional[str] = None
+    status: Optional[CallStatus] = None
+    duration_seconds: Optional[int] = None
+    has_recording: bool = False
+    has_transcript: bool = False
+    summary: Optional[str] = None
+    # handoff
+    transfer_type: Optional[str] = None
+    transfer_target: Optional[str] = None
+    transfer_by_agent: bool = False
+    # note
+    note_id: Optional[int] = None
+    body: Optional[str] = None
+    author_name: Optional[str] = None
+
+
+class ContactUpdateRequest(Schema):
+    """Change a contact. Every field optional; omitted fields are untouched.
+
+    A phone change is re-parsed against the given (or organisation) region
+    exactly as on create, so an edited number is as validated as a new one.
+    ``external_id`` is not editable: it is the key an import matches on, and
+    changing it would make the next import create a duplicate.
+    """
+
+    first_name: Optional[Annotated[str, Field(min_length=1, max_length=255)]] = None
+    last_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    phone: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+    country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    email: Optional[Annotated[str, Field(max_length=255)]] = None
+    address: Optional[Annotated[str, Field(max_length=1000)]] = None
+    timezone: Optional[Annotated[str, Field(max_length=64)]] = None
+    status: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"{value} is not a recognised timezone.")
+        return value.strip()
 
 
 class ImportProblem(Schema):
@@ -598,7 +687,9 @@ class NumberOut(Schema):
     status: NumberStatus
     is_spare: bool
     assigned_to_user_id: Optional[int]
-    assignment_type: Optional[str]
+    #: "agent" (a person's device), "ai" (the campaign dialling pool), or null
+    #: (unassigned — also dialled by campaigns).
+    assignment_type: Optional[NumberAssignment]
     last_rotated_at: Optional[datetime]
     created_at: Optional[datetime] = None
     health: Optional[NumberHealthOut] = None
@@ -606,6 +697,12 @@ class NumberOut(Schema):
     #: carrier trunk. Until then a number from a transport-only carrier is in
     #: the inventory but cannot be called from, and the interface says so.
     bridged: bool = False
+    #: What answers when this number is rung.
+    inbound_policy: NumberInboundPolicy = NumberInboundPolicy.AI
+
+
+class InboundPolicyRequest(Schema):
+    policy: NumberInboundPolicy
 
 
 class AvailableNumberOut(Schema):
@@ -634,6 +731,8 @@ class CarrierCapabilitiesOut(Schema):
     registered: bool
     #: True when numbers from this carrier need a trunk before they can dial.
     requires_bridge: bool
+    #: True when this carrier can run the AI agent on an inbound call itself.
+    hosts_inbound_agent: bool = False
     #: Categories this carrier sells, in its own vocabulary. Empty when it does
     #: not categorise inventory, in which case no type control is offered.
     number_types: list[str] = Field(default_factory=list)
@@ -703,8 +802,23 @@ class PurchaseNumberRequest(Schema):
 
 
 class AssignNumberRequest(Schema):
+    """Give a number to a person, to the AI dialling pool, or to nobody.
+
+    A ``user_id`` means a person. ``assignment: "ai"`` with no user means the
+    AI pool. Neither means unassigned. A user *and* "ai" is contradictory and
+    refused rather than guessed at.
+    """
+
     user_id: Optional[int] = None
-    assignment_type: Optional[Annotated[str, Field(max_length=32)]] = "primary"
+    assignment: Optional[NumberAssignment] = None
+
+    @model_validator(mode="after")
+    def _coherent(self) -> "AssignNumberRequest":
+        if self.user_id is not None and self.assignment is NumberAssignment.AI:
+            raise ValueError("A number is assigned to a person or to AI agents, not both.")
+        if self.user_id is not None:
+            self.assignment = NumberAssignment.AGENT
+        return self
 
 
 class RotationResultOut(Schema):
@@ -760,6 +874,11 @@ class TenantSettingsOut(Schema):
     voice_settings: Optional[VoiceSettings] = None
     #: The organisation-wide hand-off destinations, likewise.
     handoff_settings: Optional[HandoffSettings] = None
+    #: Events the organisation's webhook receives. Null means every event.
+    webhook_events: Optional[list[WebhookEvent]] = None
+    #: True once a webhook secret is stored; the value itself is never returned.
+    webhook_secret_set: bool = False
+    low_balance_threshold: Decimal = Decimal("0")
 
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
@@ -797,13 +916,138 @@ class TenantSettingsUpdate(Schema):
     voice_settings: Optional[VoiceSettings] = None
     #: Send null to clear the organisation hand-off destinations.
     handoff_settings: Optional[HandoffSettings] = None
+    #: Which events to send. Null (or omitted when never set) means all.
+    webhook_events: Optional[list[WebhookEvent]] = None
+    low_balance_threshold: Optional[Annotated[Decimal, Field(ge=0, le=1_000_000)]] = None
 
     # Write-only. Omit to leave unchanged; send "" to clear.
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crm_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     chatwoot_access_token: Optional[Annotated[str, Field(max_length=512)]] = None
+    #: Signs every delivery. Give the same value to the receiving system.
+    webhook_secret: Optional[Annotated[str, Field(max_length=512)]] = None
     elevenlabs_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
     crazytel_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+
+
+# =============================================================== webhooks
+class WebhookEventOut(Schema):
+    event: WebhookEvent
+    description: str
+
+
+class WebhookDeliveryOut(Schema):
+    id: int
+    event_id: str
+    event: WebhookEvent
+    url: str
+    status: WebhookDeliveryStatus
+    attempts: int
+    next_attempt_at: Optional[datetime]
+    last_attempt_at: Optional[datetime]
+    last_status_code: Optional[int]
+    last_error: Optional[str]
+    delivered_at: Optional[datetime]
+    created_at: Optional[datetime] = None
+
+
+class WebhookDeliveryDetailOut(WebhookDeliveryOut):
+    payload: dict[str, Any]
+
+
+class WebhookTestOut(Schema):
+    delivered: bool
+    status_code: Optional[int]
+    error: Optional[str]
+    delivery_id: int
+
+
+# =============================================================== automations
+CONDITION_OPERATORS = ("eq", "neq", "in", "not_in", "gt", "gte", "lt", "lte", "contains", "exists", "not_exists")
+
+
+class RuleCondition(Schema):
+    """One test against a field of the event's data. All of a rule's hold."""
+
+    #: Dot path into the event data, e.g. ``outcome`` or ``progress.total_leads``.
+    field: Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$")]
+    op: Annotated[str, Field(max_length=16)]
+    #: Absent for exists / not_exists. A list for in / not_in.
+    value: Optional[Any] = None
+
+    @field_validator("op")
+    @classmethod
+    def _known_operator(cls, value: str) -> str:
+        if value not in CONDITION_OPERATORS:
+            raise ValueError(f"Unknown operator {value!r}. Choose one of {', '.join(CONDITION_OPERATORS)}.")
+        return value
+
+    @model_validator(mode="after")
+    def _value_shape(self) -> "RuleCondition":
+        if self.op in ("in", "not_in") and not isinstance(self.value, list):
+            raise ValueError(f"{self.op} needs a list of values.")
+        if self.op in ("exists", "not_exists") and self.value is not None:
+            raise ValueError(f"{self.op} takes no value.")
+        if self.op in ("gt", "gte", "lt", "lte") and not isinstance(self.value, (int, float)):
+            raise ValueError(f"{self.op} needs a number.")
+        return self
+
+
+class AutomationRuleCreate(Schema):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    enabled: bool = True
+    event: WebhookEvent
+    conditions: Annotated[list[RuleCondition], Field(max_length=10)] = Field(default_factory=list)
+    action: AutomationAction
+    action_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AutomationRuleUpdate(Schema):
+    name: Optional[Annotated[str, Field(min_length=1, max_length=120)]] = None
+    enabled: Optional[bool] = None
+    event: Optional[WebhookEvent] = None
+    conditions: Optional[Annotated[list[RuleCondition], Field(max_length=10)]] = None
+    action: Optional[AutomationAction] = None
+    action_params: Optional[dict[str, Any]] = None
+
+
+class AutomationRuleOut(Schema):
+    id: int
+    name: str
+    enabled: bool
+    event: WebhookEvent
+    conditions: list[RuleCondition]
+    action: AutomationAction
+    action_params: dict[str, Any]
+    last_run_at: Optional[datetime]
+    run_count: int
+    created_at: Optional[datetime] = None
+
+
+class AutomationRunOut(Schema):
+    id: int
+    rule_id: int
+    event: WebhookEvent
+    event_id: str
+    outcome: AutomationRunOutcome
+    detail: Optional[str]
+    created_at: Optional[datetime] = None
+
+
+class EventFieldOut(Schema):
+    """A field a rule may test, for one event, read from the event's schema."""
+
+    path: str
+    type: str
+
+
+class AutomationEventOut(Schema):
+    event: WebhookEvent
+    description: str
+    fields: list[EventFieldOut]
+    #: Which actions make sense for this event — a contact action needs an
+    #: event that carries a contact.
+    actions: list[AutomationAction]
 
 
 # =============================================================== api keys

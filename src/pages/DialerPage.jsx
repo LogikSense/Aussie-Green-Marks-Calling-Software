@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Device } from '@twilio/voice-sdk';
 import {
+  PhoneForwarded,
   Delete,
   Mic,
   MicOff,
@@ -16,6 +17,7 @@ import {
   telephony as telephonyApi,
 } from '../api/endpoints';
 import { useMutation, useQuery } from '../hooks/useApi';
+import TransferDialog from '../components/calls/TransferDialog';
 import {
   Badge,
   Button,
@@ -219,6 +221,7 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
   const [isOnHold, setIsOnHold] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [activeCallId, setActiveCallId] = useState(null);
+  const [transferOpen, setTransferOpen] = useState(false);
 
   const deviceRef = useRef(null);
   const connectionRef = useRef(null);
@@ -379,7 +382,7 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Button
                 variant={isMuted ? 'primary' : 'outline'}
                 onClick={() => {
@@ -417,6 +420,17 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
                 {isOnHold ? 'Resume' : 'Hold'}
               </Button>
 
+              <Button
+                variant="outline"
+                // Like hold, a transfer acts on the carrier-side call.
+                disabled={!activeCallId}
+                title={activeCallId ? undefined : 'Transfer becomes available once the call is connected.'}
+                onClick={() => setTransferOpen(true)}
+              >
+                <PhoneForwarded className="h-4 w-4" aria-hidden />
+                Transfer
+              </Button>
+
               <Button variant="danger" onClick={endCall}>
                 <PhoneOff className="h-4 w-4" aria-hidden /> End
               </Button>
@@ -425,6 +439,15 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
             <ErrorState error={hold.error} />
           </div>
         )}
+
+        <TransferDialog
+          open={transferOpen}
+          onClose={() => setTransferOpen(false)}
+          callId={activeCallId}
+          // The agent's leg is dropped by the carrier when the transfer
+          // completes; the disconnect handler already ends the local call.
+          onTransferred={() => {}}
+        />
       </div>
     </Card>
   );

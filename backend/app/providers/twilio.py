@@ -50,6 +50,8 @@ class TwilioProvider:
     requires_registration = False
     #: Places its own calls, so its numbers need no trunk of ours.
     requires_bridge = False
+    #: Cannot run the agent; an AI inbound policy needs another carrier.
+    hosts_inbound_agent = False
 
     def __init__(self, credentials: ProviderCredentials):
         if not credentials.account_sid or not credentials.auth_token:

@@ -34,7 +34,9 @@ from app.core.config import settings
 from app.core.errors import ConflictError, PaymentRequiredError
 from app.models.billing import Transaction, Wallet
 from app.models.calling import Call
-from app.models.enums import CallOutcome, TransactionStatus, TransactionType
+from app.models.enums import CallOutcome, TransactionStatus, TransactionType, WebhookEvent
+from app.models.tenancy import TenantSettings
+from app.services import events
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,34 @@ def get_or_create_wallet(db: Session, *, tenant_id: int, user_id: int) -> Wallet
     return wallet
 
 
+def _notify_if_low(db: Session, wallet: Wallet, *, before: Decimal, after: Decimal) -> None:
+    """Raise ``wallet.low`` once, when the balance crosses the threshold.
+
+    Crossing, not "is below": a balance that sits under the line for a week of
+    calls would otherwise raise the event on every one of them. Topping back
+    up re-arms it by construction.
+    """
+    row = db.execute(
+        select(TenantSettings.low_balance_threshold).where(
+            TenantSettings.tenant_id == wallet.tenant_id
+        )
+    ).scalar_one_or_none()
+    threshold = _q(row) if row is not None else Decimal("0")
+    if threshold <= 0 or not (before > threshold >= after):
+        return
+    events.emit(
+        db,
+        tenant_id=wallet.tenant_id,
+        event=WebhookEvent.WALLET_LOW,
+        data={
+            "wallet_id": wallet.id,
+            "balance": str(after),
+            "threshold": str(threshold),
+            "currency": wallet.currency,
+        },
+    )
+
+
 def _apply_delta(db: Session, wallet_id: int, delta: Decimal) -> Decimal:
     """Move a balance by ``delta``, refusing to go negative.
 
@@ -128,6 +158,8 @@ def _apply_delta(db: Session, wallet_id: int, delta: Decimal) -> Decimal:
         )
         if result.rowcount == 1:
             db.expire(wallet)
+            if delta < 0:
+                _notify_if_low(db, wallet, before=current, after=new_balance)
             return new_balance
         db.expire(wallet)
 

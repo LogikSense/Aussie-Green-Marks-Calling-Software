@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Hash, Info, Plus, RefreshCw, RotateCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { carriers as carriersApi, numbers as numbersApi } from '../api/endpoints';
+import { auth as authApi, carriers as carriersApi, numbers as numbersApi } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -25,6 +25,7 @@ import {
   ATTESTATION_LABELS,
   HEALTH_LABELS,
   HEALTH_TONES,
+  INBOUND_POLICY_LABELS,
   NUMBER_TYPE_LABELS,
   PROVIDER_LABELS,
   formatCurrency,
@@ -50,6 +51,11 @@ export default function NumbersPage() {
   const [detailNumber, setDetailNumber] = useState(null);
 
   const providers = useQuery(({ signal }) => numbersApi.providers({ signal }));
+  // Supervisors assign numbers, so they can read the team; agents cannot,
+  // and for them the query is simply not made.
+  const users = useQuery(({ signal }) => authApi.listUsers({ signal }), {
+    enabled: hasRole('supervisor'),
+  });
   const query = useQuery(
     ({ signal }) => numbersApi.list({ limit: page.limit, offset: page.offset }, { signal }),
     { deps: [page.limit, page.offset] },
@@ -165,7 +171,9 @@ export default function NumbersPage() {
                     number.is_spare ? (
                       <Badge>Spare</Badge>
                     ) : number.assigned_to_user_id ? (
-                      <span className="text-xs">User #{number.assigned_to_user_id}</span>
+                      <span className="text-xs">{userName(users.data, number.assigned_to_user_id)}</span>
+                    ) : number.assignment_type === 'ai' ? (
+                      <Badge tone="info">AI agents</Badge>
                     ) : (
                       <span className="text-xs text-muted-foreground">Unassigned</span>
                     ),
@@ -482,8 +490,21 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
 }
 
 
-function NumberDetailDialog({ number, onClose, onChanged }) {
+function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
   const { hasRole } = useAuth();
+  const assign = useMutation((payload) => numbersApi.assign(number.id, payload), {
+    onSuccess: onChanged,
+  });
+  const inbound = useMutation((policy) => numbersApi.setInbound(number.id, policy), {
+    onSuccess: onChanged,
+  });
+  const capabilities = useQuery(
+    ({ signal }) => numbersApi.capabilities(number?.provider, { signal }),
+    { deps: [number?.provider], enabled: Boolean(number) },
+  );
+  // The AI can answer only where something can run it: the carrier's own
+  // network, or a voice engine the number is connected to.
+  const aiCanAnswer = Boolean(capabilities.data?.hosts_inbound_agent || number?.bridged);
   const complaint = useMutation(() => numbersApi.reportComplaint(number.id, null), {
     onSuccess: onChanged,
   });
@@ -513,8 +534,60 @@ function NumberDetailDialog({ number, onClose, onChanged }) {
     >
       <div className="space-y-5">
         <ErrorState
-          error={complaint.error || attestation.error || rotate.error || release.error}
+          error={
+            assign.error || inbound.error || complaint.error || attestation.error || rotate.error || release.error
+          }
         />
+
+        {hasRole('supervisor') && (
+          <section>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Assigned to
+            </h3>
+            {/* A person's number is theirs alone: it rings their device and is
+                never dialled by campaigns. "AI agents" puts it in the campaign
+                pool explicitly. Unassigned numbers are in that pool too. */}
+            <Select
+              value={assignmentValue(number)}
+              disabled={assign.isPending || number.status !== 'active'}
+              onChange={(event) => {
+                const value = event.target.value;
+                const payload =
+                  value === 'ai' ? { assignment: 'ai' } : value ? { user_id: Number(value) } : {};
+                assign.mutate(payload).catch(() => {});
+              }}
+              aria-label="Assigned to"
+            >
+              <option value="">Unassigned (campaigns may dial from it)</option>
+              <option value="ai">AI agents (campaign pool)</option>
+              {users.map((user) => (
+                <option key={user.id} value={String(user.id)}>
+                  {user.full_name || user.email}
+                </option>
+              ))}
+            </Select>
+
+            <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              When someone rings it
+            </h3>
+            <Select
+              value={number.inbound_policy || 'ai'}
+              disabled={inbound.isPending || number.status !== 'active'}
+              onChange={(event) => inbound.mutate(event.target.value).catch(() => {})}
+              aria-label="Inbound policy"
+            >
+              <option value="ai" disabled={!aiCanAnswer}>
+                {INBOUND_POLICY_LABELS.ai}
+                {!aiCanAnswer ? ' — needs SignalWire or a connected Crazytel number' : ''}
+              </option>
+              <option value="person" disabled={!number.assigned_to_user_id}>
+                {INBOUND_POLICY_LABELS.person}
+                {!number.assigned_to_user_id ? ' — assign a person first' : ''}
+              </option>
+              <option value="none">{INBOUND_POLICY_LABELS.none}</option>
+            </Select>
+          </section>
+        )}
 
         {rotate.data && (
           <div className="rounded-xl bg-muted p-3 text-sm">
@@ -632,6 +705,16 @@ function NumberDetailDialog({ number, onClose, onChanged }) {
       </div>
     </Dialog>
   );
+}
+
+function assignmentValue(number) {
+  if (number.assigned_to_user_id) return String(number.assigned_to_user_id);
+  return number.assignment_type === 'ai' ? 'ai' : '';
+}
+
+function userName(users, userId) {
+  const user = (users || []).find((item) => item.id === userId);
+  return user ? user.full_name || user.email : `User #${userId}`;
 }
 
 function Detail({ label, value }) {

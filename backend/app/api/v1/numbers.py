@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from app.core.deps import AdminScope, Scope, SupervisorScope
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.ratelimit import NUMBER_PURCHASE_PER_TENANT, limiter
-from app.models.enums import NumberStatus, Provider
+from app.models.enums import NumberAssignment, NumberInboundPolicy, NumberStatus, Provider
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import User
 from app.providers.base import NumberSearch
@@ -35,6 +35,7 @@ from app.schemas.models import (
     CarrierRegistrationOut,
     CarrierRegistrationSelect,
     ComplaintRequest,
+    InboundPolicyRequest,
     NumberHealthOut,
     NumberOut,
     PurchaseNumberRequest,
@@ -101,6 +102,7 @@ def provider_capabilities(provider: Provider, scope: Scope) -> CarrierCapabiliti
         registered=carrier_service.registration_for(scope.db, scope.tenant_id)
         is not None,
         requires_bridge=bool(engine.requires_bridge),
+        hosts_inbound_agent=bool(engine.hosts_inbound_agent),
         number_types=list(getattr(engine, "number_types", ())),
     )
 
@@ -230,12 +232,38 @@ def assign_number(
     if data.user_id is not None:
         target = scope.get(User, data.user_id, label="User")
         number.assigned_to_user_id = target.id
-        number.assignment_type = (data.assignment_type or "primary")[:32]
+        number.assignment_type = NumberAssignment.AGENT.value
+        number.is_spare = False
+    elif data.assignment is NumberAssignment.AI:
+        number.assigned_to_user_id = None
+        number.assignment_type = NumberAssignment.AI.value
         number.is_spare = False
     else:
         number.assigned_to_user_id = None
         number.assignment_type = None
 
+    scope.commit()
+    return _to_out(scope, number)
+
+
+@router.post("/{number_id}/inbound", response_model=NumberOut)
+async def set_inbound_policy(
+    number_id: int, data: InboundPolicyRequest, scope: SupervisorScope
+) -> NumberOut:
+    """Decide what answers this number: the AI agent, a person, or nothing.
+
+    A number the AI answers through a bridged trunk (a Crazytel DID on Vapi)
+    also needs the engine and carrier told, which happens here so the policy
+    and the wiring cannot disagree.
+    """
+    number = scope.get(PhoneNumber, number_id, label="Number")
+    number_service.set_inbound_policy(scope.db, number=number, policy=data.policy)
+    if (
+        data.policy is NumberInboundPolicy.AI
+        and number.voice_engine_number_id
+        and not number_engine(number.provider).hosts_inbound_agent
+    ):
+        await carrier_service.enable_inbound(scope.db, number=number)
     scope.commit()
     return _to_out(scope, number)
 

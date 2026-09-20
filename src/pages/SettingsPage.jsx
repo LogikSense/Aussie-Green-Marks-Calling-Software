@@ -11,6 +11,7 @@ import { useAuth } from '../auth/AuthProvider';
 import CarrierRegistration from '../components/carrier/CarrierRegistration';
 import VoicePicker from '../components/voice/VoicePicker';
 import HandoffEditor, { handoffComplete, handoffPayload } from '../components/handoff/HandoffEditor';
+import { WebhookDeliveries, WebhookEventPicker } from '../components/settings/WebhooksPanel';
 import {
   Badge,
   Button,
@@ -70,6 +71,8 @@ export default function SettingsPage() {
         min_health_threshold: query.data.min_health_threshold,
         voice_settings: query.data.voice_settings || null,
         handoff_settings: query.data.handoff_settings || null,
+        webhook_events: query.data.webhook_events ?? null,
+        low_balance_threshold: query.data.low_balance_threshold ?? '0',
       });
     }
   }, [query.data, form]);
@@ -391,13 +394,61 @@ export default function SettingsPage() {
             value={secrets.crm_api_key}
             onChange={(value) => setSecrets({ ...secrets, crm_api_key: value })}
           />
-          <Field label="Outbound webhook" hint="We post call results here when a call ends.">
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Webhooks"
+          description="We tell your systems what happened, as it happens. Every delivery is signed and retried."
+        />
+        <div className="space-y-4 p-6">
+          <Field label="Endpoint" hint="An HTTPS URL on a host your administrator has allowed.">
             <Input
               disabled={!canEdit}
               value={form.webhook_url}
+              placeholder="https://crm.example.com/hooks/outcalling"
               onChange={(event) => setForm({ ...form, webhook_url: event.target.value })}
             />
           </Field>
+          <SecretField
+            label="Signing secret"
+            masked={data.webhook_secret_set ? '••••••••' : ''}
+            disabled={!canEdit}
+            value={secrets.webhook_secret}
+            onChange={(value) => setSecrets({ ...secrets, webhook_secret: value })}
+          />
+          <p className="text-xs text-muted-foreground">
+            Each request carries <span className="font-mono">X-Webhook-Signature: t=&lt;timestamp&gt;,v1=&lt;hmac&gt;</span>{' '}
+            — an HMAC-SHA256 of <span className="font-mono">timestamp.body</span> with this secret. Give the same
+            value to the receiving system so it can verify.
+          </p>
+
+          <WebhookEventPicker
+            value={form.webhook_events}
+            disabled={!canEdit}
+            onChange={(events) => setForm({ ...form, webhook_events: events })}
+          />
+
+          <Field
+            label="Low-balance alert"
+            hint="Sends wallet.low once when the balance falls to this amount. 0 turns it off."
+          >
+            <Input
+              type="number"
+              min={0}
+              step="1"
+              disabled={!canEdit}
+              value={form.low_balance_threshold}
+              onChange={(event) => setForm({ ...form, low_balance_threshold: event.target.value })}
+              className="w-40"
+            />
+          </Field>
+
+          <h3 className="pt-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Recent deliveries
+          </h3>
+          <WebhookDeliveries canEdit={canEdit} />
         </div>
       </Card>
     </>

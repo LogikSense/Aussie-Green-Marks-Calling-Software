@@ -47,6 +47,85 @@ class Provider(StrEnum):
     CRAZYTEL = "crazytel"
 
 
+class NumberAssignment(StrEnum):
+    """Who a phone number is for.
+
+    ``AGENT`` — a person's device: their softphone rings on it and they dial
+    from it. ``AI`` — the dialling pool for AI campaigns. An unassigned number
+    is in the AI pool too (it is what a fresh purchase is), but an agent's
+    number is never: a customer rung by the AI from the number they then call
+    back to reach a person is exactly the confusion this distinction prevents.
+    """
+
+    AGENT = "agent"
+    AI = "ai"
+
+
+class NumberInboundPolicy(StrEnum):
+    """What answers when someone rings one of our numbers.
+
+    ``AI`` — the organisation's agent, in its voice, with its hand-off
+    destinations; the call is recorded like any other. ``PERSON`` — the
+    assigned user's device (or a SIP address), for numbers that exist to reach
+    a human. ``NONE`` — not in service. Nobody sits in a browser waiting for
+    the AI's numbers to ring: the agent is the default.
+    """
+
+    AI = "ai"
+    PERSON = "person"
+    NONE = "none"
+
+
+class WebhookEvent(StrEnum):
+    """What an organisation can be told about, as it happens.
+
+    Named ``object.past_tense``: each is a fact that has already occurred, never
+    a request. The catalogue is the enum — adding one here is what makes it
+    exist for the picker, the emitter and the delivery log alike.
+    """
+
+    CALL_COMPLETED = "call.completed"
+    CALL_HANDED_OFF = "call.handed_off"
+    CAMPAIGN_STARTED = "campaign.started"
+    CAMPAIGN_PAUSED = "campaign.paused"
+    CAMPAIGN_COMPLETED = "campaign.completed"
+    CONTACT_CREATED = "contact.created"
+    CONTACTS_IMPORTED = "contacts.imported"
+    NUMBER_ROTATED = "number.rotated"
+    WALLET_LOW = "wallet.low"
+    #: Sent on demand from Settings so an endpoint can be proven before any
+    #: real event depends on it.
+    WEBHOOK_TEST = "webhook.test"
+
+
+class WebhookDeliveryStatus(StrEnum):
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
+class AutomationAction(StrEnum):
+    """What a rule may do. Each is something the product already does by hand;
+    a rule just does it when an event says so. Nothing here reaches outside
+    the organisation's own data, and nothing here raises another event — so a
+    rule cannot trigger a rule, and there is no loop to guard against."""
+
+    ADD_TO_CAMPAIGN = "add_to_campaign"
+    SET_CONTACT_STATUS = "set_contact_status"
+    ADD_TO_DO_NOT_CALL = "add_to_do_not_call"
+    #: Deliver this event to the organisation's webhook even if it is not one
+    #: of the events they subscribed to.
+    SEND_WEBHOOK = "send_webhook"
+
+
+class AutomationRunOutcome(StrEnum):
+    #: The conditions did not hold for this event.
+    SKIPPED = "skipped"
+    APPLIED = "applied"
+    #: The action could not be performed; the reason is on the run.
+    FAILED = "failed"
+
+
 class CampaignStatus(StrEnum):
     DRAFT = "draft"
     RUNNING = "running"

@@ -30,6 +30,12 @@ export const contacts = {
   list: (query, options) => api.get('/contacts', { ...options, query }),
   get: (id, options) => api.get(`/contacts/${id}`, options),
   create: (payload) => api.post('/contacts', payload),
+  update: (id, payload) => api.patch(`/contacts/${id}`, payload),
+  statuses: (options) => api.get('/contacts/statuses', options),
+  history: (id, query, options) => api.get(`/contacts/${id}/history`, { ...options, query }),
+  notes: (id, query, options) => api.get(`/contacts/${id}/notes`, { ...options, query }),
+  addNote: (id, body) => api.post(`/contacts/${id}/notes`, { body }),
+  removeNote: (id, noteId) => api.delete(`/contacts/${id}/notes/${noteId}`),
   remove: (id) => api.delete(`/contacts/${id}`),
   import: (file, country) => {
     const formData = new FormData();
@@ -77,6 +83,7 @@ export const numbers = {
   purchase: (payload) => api.post('/numbers', payload),
   sync: (provider) => api.post('/numbers/sync', undefined, { query: { provider } }),
   assign: (id, payload) => api.post(`/numbers/${id}/assign`, payload),
+  setInbound: (id, policy) => api.post(`/numbers/${id}/inbound`, { policy }),
   setSpare: (id, isSpare) => api.post(`/numbers/${id}/spare`, undefined, { query: { is_spare: isSpare } }),
   reportComplaint: (id, note) => api.post(`/numbers/${id}/complaint`, { note }),
   refreshAttestation: (id) => api.post(`/numbers/${id}/attestation`),
@@ -95,6 +102,15 @@ export const carriers = {
   balance: (provider, options) => api.get(`/carriers/${provider}/balance`, options),
 };
 
+export const automations = {
+  events: (options) => api.get('/automations/events', options),
+  list: (query, options) => api.get('/automations', { ...options, query }),
+  create: (payload) => api.post('/automations', payload),
+  update: (id, payload) => api.patch(`/automations/${id}`, payload),
+  remove: (id) => api.delete(`/automations/${id}`),
+  runs: (query, options) => api.get('/automations/runs', { ...options, query }),
+};
+
 export const billing = {
   wallet: (options) => api.get('/billing/wallet', options),
   transactions: (query, options) => api.get('/billing/transactions', { ...options, query }),
@@ -106,6 +122,11 @@ export const settings = {
   engines: (options) => api.get('/settings/engines', options),
   update: (payload) => api.put('/settings', payload),
   testVapi: () => api.post('/settings/test/vapi'),
+  webhookEvents: (options) => api.get('/settings/webhooks/events', options),
+  webhookDeliveries: (query, options) => api.get('/settings/webhooks/deliveries', { ...options, query }),
+  webhookDelivery: (id, options) => api.get(`/settings/webhooks/deliveries/${id}`, options),
+  redeliverWebhook: (id) => api.post(`/settings/webhooks/deliveries/${id}/redeliver`),
+  testWebhook: () => api.post('/settings/webhooks/test'),
   testChatwoot: () => api.post('/settings/test/chatwoot'),
 };
 

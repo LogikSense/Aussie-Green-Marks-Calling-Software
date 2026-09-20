@@ -78,6 +78,8 @@ class SignalWireProvider:
     requires_registration = False
     #: Places its own calls, so its numbers need no trunk of ours.
     requires_bridge = False
+    #: Answers inbound with the SWML agent this platform composes.
+    hosts_inbound_agent = True
     #: SignalWire renders ElevenLabs speech from its own catalogue of stock
     #: voices. A voice id from the organisation's own ElevenLabs account —
     #: a clone, or a designed voice — does not resolve on the platform, so the
@@ -228,6 +230,10 @@ class SignalWireProvider:
             return False
 
     def parse_webhook(self, payload: Mapping[str, Any]) -> Optional[CallSnapshot]:
+        # Three shapes arrive here: the Calling API's call object, the
+        # compatibility API's status form, and the AI end-of-call report.
+        if isinstance(payload.get("action"), str) and payload.get("call_log") is not None:
+            return self._report_snapshot(payload)
         call = payload.get("call") if isinstance(payload.get("call"), dict) else payload
         if not isinstance(call, dict):
             return None
@@ -235,6 +241,61 @@ class SignalWireProvider:
         if not call_id:
             return None
         return self._snapshot(call)
+
+    def _report_snapshot(self, payload: Mapping[str, Any]) -> Optional[CallSnapshot]:
+        """The AI end-of-call report (``post_prompt_url``).
+
+        Its fields are the agent's, not the call object's: the transcript is
+        ``call_log`` turns, the summary is ``post_prompt_data``, and the
+        timestamps are Unix microseconds. Previously this arrived and was read
+        as a call object, so a completed AI conversation produced a row with
+        no transcript, no summary and no times.
+        """
+        if payload.get("action") != "post_conversation":
+            return None
+        call_id = _text(payload.get("call_id"))
+        if not call_id:
+            return None
+
+        started = _micros(payload.get("call_start_date"))
+        answered = _micros(payload.get("call_answer_date"))
+        ended = _micros(payload.get("call_end_date")) or _micros(payload.get("ai_end_date"))
+        duration = (
+            int((ended - (answered or started)).total_seconds())
+            if ended and (answered or started)
+            else None
+        )
+
+        turns = payload.get("call_log") if isinstance(payload.get("call_log"), list) else []
+        transcript = "\n".join(
+            f"{_speaker(turn.get('role'))}: {str(turn.get('content')).strip()}"
+            for turn in turns
+            if isinstance(turn, Mapping)
+            and turn.get("role") in ("user", "assistant")
+            and str(turn.get("content") or "").strip()
+        ) or None
+
+        post = payload.get("post_prompt_data") if isinstance(payload.get("post_prompt_data"), Mapping) else {}
+        summary = _text(post.get("substituted")) or _text(post.get("raw"))
+
+        # The agent answered; whether a person spoke is what the transcript
+        # shows. "answered" and "completed" are both in the shared classifier.
+        was_answered = bool(answered) or any(
+            isinstance(turn, Mapping) and turn.get("role") == "user" for turn in turns
+        )
+        return CallSnapshot(
+            provider_call_id=call_id,
+            status=CallStatus.COMPLETED,
+            ended_reason="answered" if was_answered else "completed",
+            answered=was_answered,
+            started_at=started,
+            answered_at=answered or started,
+            ended_at=ended,
+            duration_seconds=duration if duration is None or duration >= 0 else None,
+            transcript=transcript,
+            summary=summary,
+            raw=dict(payload),
+        )
 
     # --------------------------------------------------------------- numbers
     async def search_numbers(self, query: NumberSearch) -> list[AvailableNumber]:
@@ -335,6 +396,21 @@ class SignalWireProvider:
 
 
 # ----------------------------------------------------------------- helpers
+def _micros(value: Any) -> Optional[datetime]:
+    """Unix microseconds, as the AI report gives them; 0 means never."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return datetime.fromtimestamp(number / 1_000_000, tz=timezone.utc)
+
+
+def _speaker(role: Any) -> str:
+    return "Assistant" if role == "assistant" else "Caller"
+
+
 def _purchased(payload: Mapping[str, Any], fallback_number: str = "") -> PurchasedNumber:
     number = payload.get("phone_number") or fallback_number
     parsed = normalise_phone(number)

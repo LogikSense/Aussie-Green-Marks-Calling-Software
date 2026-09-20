@@ -17,6 +17,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  FieldGroup,
   Input,
   PageHeader,
   Pagination,
@@ -813,7 +814,7 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
           </Field>
         </div>
 
-        <Field label="Days" hint="Contacts are only called on these days, locally to them.">
+        <FieldGroup label="Days" hint="Contacts are only called on these days, locally to them.">
           <div className="flex flex-wrap gap-1.5">
             {WEEKDAYS.map((day) => (
               <Button
@@ -827,7 +828,7 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
               </Button>
             ))}
           </div>
-        </Field>
+        </FieldGroup>
 
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Concurrent calls" hint="At most">

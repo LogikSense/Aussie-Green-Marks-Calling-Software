@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import AdminScope, CurrentUser, Scope
+from app.core.deps import SupervisorScope, AdminScope, CurrentUser, Scope
 from app.core.errors import AuthenticationError
 from app.core.ratelimit import (
     LOGIN_PER_ACCOUNT,
@@ -178,7 +178,9 @@ def reset_password(data: ResetPasswordRequest, db: DbSession) -> Acknowledged:
 
 # ---------------------------------------------------------------- team members
 @router.get("/users", response_model=list[UserOut])
-def list_users(scope: AdminScope) -> list[UserOut]:
+def list_users(scope: SupervisorScope) -> list[UserOut]:
+    """The team. Readable by supervisors, who assign numbers and transfer
+    calls to these people; inviting and deactivating stay admin-only."""
     from app.models.tenancy import User
 
     users = scope.db.execute(scope.query(User).order_by(User.id)).scalars().all()

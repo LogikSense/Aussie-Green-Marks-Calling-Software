@@ -19,65 +19,6 @@ from app.main import app
 from app.models import Provider, Role
 
 
-@pytest.fixture
-def api(tmp_path, monkeypatch):
-    """A client and a session sharing one database, isolated per test.
-
-    The client commits through its own sessions, so the rollback-per-test
-    pattern used elsewhere cannot contain it; each test gets a fresh file
-    instead, which also means these tests can run in any order.
-    """
-    from sqlalchemy import create_engine, event
-
-    from app.core.config import settings as app_settings
-    from app.db.base import Base
-    # Bound to a private name: a bare `import app.models` would rebind `app`
-    # in this scope to the package and shadow the FastAPI application above.
-    from app import models as _models  # noqa: F401 — registers the tables
-
-    monkeypatch.setattr(app_settings, "dialer_enabled", False)
-
-    engine = create_engine(f"sqlite:///{tmp_path/'api.sqlite3'}", future=True)
-
-    @event.listens_for(engine, "connect")
-    def _foreign_keys(dbapi_connection, _record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine, future=True)
-
-    def _override():
-        session = Session()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    app.dependency_overrides[get_db] = _override
-    inspection_session = Session()
-    try:
-        with TestClient(app) as test_client:
-            yield SimpleNamespace(client=test_client, db=inspection_session)
-    finally:
-        inspection_session.close()
-        app.dependency_overrides.clear()
-        engine.dispose()
-
-
-@pytest.fixture
-def client(api):
-    return api.client
-
-
-@pytest.fixture
-def api_db(api):
-    """A session on the same database the client writes through."""
-    api.db.expire_all()
-    return api.db
-
-
 def _register(client: TestClient, email: str, organisation: str) -> dict:
     response = client.post(
         "/api/v1/auth/register",
@@ -874,6 +815,7 @@ def crazytel(monkeypatch):
         number_types = ("geographic", "mobile")
         requires_registration = True
         requires_bridge = True
+        hosts_inbound_agent = False
 
         def __init__(self, *_args, **_kwargs):
             pass
@@ -1252,3 +1194,367 @@ def test_the_agents_own_handoff_is_recorded_from_the_engines_transfer_update(
     assert records[0].from_user_id is None
     assert records[0].to_sip_uri == "sip:sales@pbx.example.com"
     assert records[0].transfer_type.value == "warm"
+
+
+# ============================================================ assignment
+def _seed_number(api_db, tenant_id, e164="+61283193000"):
+    from app.models import NumberStatus, PhoneNumber
+
+    number = PhoneNumber(
+        tenant_id=tenant_id, provider=Provider.SIGNALWIRE, phone_number=e164,
+        country="AU", status=NumberStatus.ACTIVE,
+    )
+    api_db.add(number)
+    api_db.commit()
+    return number.id
+
+
+def test_a_number_can_be_given_to_ai_agents_or_a_person_but_not_both(client, alpha, api_db):
+    number_id = _seed_number(api_db, alpha["user"]["tenant_id"])
+
+    to_ai = client.post(
+        f"/api/v1/numbers/{number_id}/assign", headers=_auth(alpha), json={"assignment": "ai"}
+    )
+    assert to_ai.status_code == 200, to_ai.text
+    assert to_ai.json()["assignment_type"] == "ai"
+    assert to_ai.json()["assigned_to_user_id"] is None
+
+    to_person = client.post(
+        f"/api/v1/numbers/{number_id}/assign",
+        headers=_auth(alpha),
+        json={"user_id": alpha["user"]["id"]},
+    )
+    assert to_person.json()["assignment_type"] == "agent"
+    assert to_person.json()["assigned_to_user_id"] == alpha["user"]["id"]
+
+    both = client.post(
+        f"/api/v1/numbers/{number_id}/assign",
+        headers=_auth(alpha),
+        json={"user_id": alpha["user"]["id"], "assignment": "ai"},
+    )
+    assert both.status_code == 422
+
+    nobody = client.post(f"/api/v1/numbers/{number_id}/assign", headers=_auth(alpha), json={})
+    assert nobody.json()["assignment_type"] is None
+
+
+def test_a_supervisor_can_read_the_team_to_assign_numbers(client, alpha):
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "sup@example.com", "password": "Thunder-Valley-42", "role": "supervisor"},
+    )
+    supervisor = client.post(
+        "/api/v1/auth/login", json={"email": "sup@example.com", "password": "Thunder-Valley-42"}
+    ).json()
+
+    assert client.get("/api/v1/auth/users", headers=_auth(supervisor)).status_code == 200
+    # But not change it.
+    invite = client.post(
+        "/api/v1/auth/users", headers=_auth(supervisor),
+        json={"email": "x@example.com", "password": "Thunder-Valley-42", "role": "agent"},
+    )
+    assert invite.status_code == 403
+
+
+# ============================================================ contact editing
+def test_a_contact_can_be_corrected_without_touching_its_reference(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Marcs", "phone": "+61406511984", "external_id": "CRM-77"},
+    ).json()
+
+    fixed = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"first_name": "Marcus", "email": "marcus@example.com"},
+    )
+    assert fixed.status_code == 200, fixed.text
+    body = fixed.json()
+    assert body["first_name"] == "Marcus"
+    assert body["email"] == "marcus@example.com"
+    # Untouched fields are untouched; the import key is not editable at all.
+    assert body["phone_e164"] == "+61406511984"
+    assert body["external_id"] == "CRM-77"
+
+
+def test_a_changed_number_is_parsed_like_a_new_one(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Priya", "phone": "+61406511984"},
+    ).json()
+
+    national = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"phone": "0406 511 985", "country": "AU"},
+    ).json()
+    assert national["phone_e164"] == "+61406511985"
+    assert national["phone_country"] == "AU"
+
+    # A broken number is saved with the reason rather than refused: an
+    # operator fixing a typo one digit at a time must be able to save.
+    broken = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"phone": "12"},
+    ).json()
+    assert broken["phone_e164"] is None
+    assert broken["unreachable_reason"]
+
+
+def test_a_contact_in_another_organisation_cannot_be_edited(client, alpha, beta):
+    theirs = client.post(
+        "/api/v1/contacts",
+        headers=_auth(beta),
+        json={"first_name": "Theirs", "phone": "+61406511986"},
+    ).json()
+
+    response = client.patch(
+        f"/api/v1/contacts/{theirs['id']}", headers=_auth(alpha), json={"first_name": "Mine"}
+    )
+    assert response.status_code == 404
+
+
+def test_an_unknown_timezone_is_refused(client, alpha):
+    created = client.post(
+        "/api/v1/contacts",
+        headers=_auth(alpha),
+        json={"first_name": "Zed", "phone": "+61406511987"},
+    ).json()
+    response = client.patch(
+        f"/api/v1/contacts/{created['id']}",
+        headers=_auth(alpha),
+        json={"timezone": "Mars/Olympus"},
+    )
+    assert response.status_code == 422
+
+
+# ============================================================ webhooks (API)
+@pytest.fixture
+def resolvable(monkeypatch):
+    """The egress guard resolves the endpoint's host before accepting it, and
+    the test host does not exist. A public address stands in for DNS; every
+    other check — scheme, port, allowlist, private-address refusal — still runs."""
+    import app.core.http as egress
+
+    monkeypatch.setattr(egress, "_resolve", lambda host: ["93.184.216.34"])
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+
+
+def test_the_event_catalogue_is_the_enum(client, alpha):
+    body = client.get("/api/v1/settings/webhooks/events", headers=_auth(alpha)).json()
+    names = {item["event"] for item in body}
+    assert "call.completed" in names and "webhook.test" in names
+    assert all(item["description"] for item in body)
+
+
+def test_choosing_events_and_a_secret_round_trips_without_exposing_the_secret(client, alpha, resolvable):
+    saved = client.put(
+        "/api/v1/settings",
+        headers=_auth(alpha),
+        json={
+            "webhook_url": "https://crm.example.com/hooks",
+            "webhook_secret": "whsec_live_9f8e7d",
+            "webhook_events": ["call.completed", "wallet.low"],
+            "low_balance_threshold": "25",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    body = client.get("/api/v1/settings", headers=_auth(alpha)).json()
+    assert body["webhook_events"] == ["call.completed", "wallet.low"]
+    assert body["webhook_secret_set"] is True
+    assert "whsec_live_9f8e7d" not in str(body)
+    assert str(body["low_balance_threshold"]).startswith("25")
+
+
+def test_a_test_event_reports_the_endpoints_answer_and_is_logged(client, alpha, monkeypatch, resolvable):
+    from app.core.http import FetchResult
+    from app.services import webhooks as webhook_service
+
+    async def _endpoint(url, *, method, headers, content, timeout):
+        return FetchResult(status_code=204, headers={}, text="", url=url)
+
+    monkeypatch.setattr(webhook_service, "fetch", _endpoint)
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    saved = client.put("/api/v1/settings", headers=_auth(alpha), json={"webhook_url": "https://crm.example.com/hooks"})
+    assert saved.status_code == 200, saved.text
+
+    result = client.post("/api/v1/settings/webhooks/test", headers=_auth(alpha))
+    assert result.status_code == 200, result.text
+    assert result.json()["delivered"] is True
+    assert result.json()["status_code"] == 204
+
+    log = client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(alpha)).json()
+    assert log["total"] == 1
+    assert log["items"][0]["event"] == "webhook.test"
+    assert log["items"][0]["status"] == "delivered"
+
+    detail = client.get(
+        f"/api/v1/settings/webhooks/deliveries/{log['items'][0]['id']}", headers=_auth(alpha)
+    ).json()
+    assert detail["payload"]["event"] == "webhook.test"
+
+
+def test_a_test_without_an_endpoint_says_so(client, alpha):
+    response = client.post("/api/v1/settings/webhooks/test", headers=_auth(alpha))
+    assert response.status_code == 422
+    assert "webhook URL" in response.json()["error"]["message"]
+
+
+def test_redelivering_queues_it_again(client, alpha, api_db, monkeypatch):
+    from app.models import WebhookDelivery, WebhookDeliveryStatus, WebhookEvent
+
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    row = WebhookDelivery(
+        tenant_id=alpha["user"]["tenant_id"], event_id="evt-1", event=WebhookEvent.CALL_COMPLETED,
+        url="https://crm.example.com/hooks", payload={"id": "evt-1"},
+        status=WebhookDeliveryStatus.FAILED, attempts=8, last_error="gave up",
+    )
+    api_db.add(row)
+    api_db.commit()
+
+    response = client.post(
+        f"/api/v1/settings/webhooks/deliveries/{row.id}/redeliver", headers=_auth(alpha)
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["attempts"] == 0
+
+
+def test_the_delivery_log_is_admin_only_and_tenant_scoped(client, alpha, beta, api_db):
+    from app.models import WebhookDelivery, WebhookDeliveryStatus, WebhookEvent
+
+    row = WebhookDelivery(
+        tenant_id=alpha["user"]["tenant_id"], event_id="evt-2", event=WebhookEvent.CALL_COMPLETED,
+        url="https://crm.example.com/hooks", payload={}, status=WebhookDeliveryStatus.DELIVERED,
+    )
+    api_db.add(row)
+    api_db.commit()
+
+    assert client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(beta)).json()["total"] == 0
+    assert client.get(f"/api/v1/settings/webhooks/deliveries/{row.id}", headers=_auth(beta)).status_code == 404
+
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "agent-wh@example.com", "password": "Thunder-Valley-42", "role": "agent"},
+    )
+    agent = client.post("/api/v1/auth/login", json={"email": "agent-wh@example.com", "password": "Thunder-Valley-42"}).json()
+    assert client.get("/api/v1/settings/webhooks/deliveries", headers=_auth(agent)).status_code == 403
+
+
+def test_creating_a_contact_raises_contact_created(client, alpha, api_db, monkeypatch, resolvable):
+    from app.models import WebhookDelivery, WebhookEvent
+
+    monkeypatch.setattr("app.workers.dialer.request_pass", lambda: False)
+    saved = client.put("/api/v1/settings", headers=_auth(alpha), json={"webhook_url": "https://crm.example.com/hooks"})
+    assert saved.status_code == 200, saved.text
+    created = client.post(
+        "/api/v1/contacts", headers=_auth(alpha), json={"first_name": "Marcus", "phone": "+61406511984"}
+    ).json()
+
+    api_db.expire_all()
+    (delivery,) = api_db.query(WebhookDelivery).filter(WebhookDelivery.event == WebhookEvent.CONTACT_CREATED).all()
+    assert delivery.payload["data"]["id"] == created["id"]
+    assert delivery.payload["data"]["phone_e164"] == "+61406511984"
+
+
+# ============================================================ automations (API)
+def test_a_rule_reads_the_catalogue_and_round_trips(client, alpha):
+    catalogue = client.get("/api/v1/automations/events", headers=_auth(alpha)).json()
+    call_event = next(item for item in catalogue if item["event"] == "call.completed")
+    assert any(field["path"] == "outcome" for field in call_event["fields"])
+
+    campaign = client.post(
+        "/api/v1/campaigns", headers=_auth(alpha), json={"name": "Follow-up", "provider": "signalwire"}
+    ).json()
+    created = client.post(
+        "/api/v1/automations",
+        headers=_auth(alpha),
+        json={
+            "name": "Voicemail → follow-up",
+            "event": "call.completed",
+            "conditions": [{"field": "outcome", "op": "in", "value": ["voicemail", "no_answer"]}],
+            "action": "add_to_campaign",
+            "action_params": {"campaign_id": campaign["id"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["action_params"] == {"campaign_id": campaign["id"]}
+    assert body["conditions"][0]["op"] == "in"
+
+    listed = client.get("/api/v1/automations", headers=_auth(alpha)).json()
+    assert listed["total"] == 1
+
+    paused = client.patch(f"/api/v1/automations/{body['id']}", headers=_auth(alpha), json={"enabled": False})
+    assert paused.json()["enabled"] is False
+
+    assert client.delete(f"/api/v1/automations/{body['id']}", headers=_auth(alpha)).status_code == 200
+
+
+def test_a_rule_with_a_bad_condition_or_action_is_refused(client, alpha):
+    bad_condition = client.post(
+        "/api/v1/automations", headers=_auth(alpha),
+        json={"name": "x", "event": "call.completed", "conditions": [{"field": "outcome", "op": "like", "value": "v"}],
+              "action": "send_webhook"},
+    )
+    assert bad_condition.status_code == 422
+
+    wrong_event = client.post(
+        "/api/v1/automations", headers=_auth(alpha),
+        json={"name": "x", "event": "wallet.low", "action": "set_contact_status", "action_params": {"status": "hot"}},
+    )
+    assert wrong_event.status_code == 422
+    assert "does not name a contact" in wrong_event.json()["error"]["message"]
+
+
+def test_rules_are_written_by_admins_and_read_by_supervisors(client, alpha):
+    client.post(
+        "/api/v1/auth/users", headers=_auth(alpha),
+        json={"email": "sup-rules@example.com", "password": "Thunder-Valley-42", "role": "supervisor"},
+    )
+    supervisor = client.post("/api/v1/auth/login", json={"email": "sup-rules@example.com", "password": "Thunder-Valley-42"}).json()
+
+    assert client.get("/api/v1/automations", headers=_auth(supervisor)).status_code == 200
+    refused = client.post(
+        "/api/v1/automations", headers=_auth(supervisor),
+        json={"name": "x", "event": "call.completed", "action": "send_webhook"},
+    )
+    assert refused.status_code == 403
+
+
+def test_contact_statuses_are_the_organisations_own(client, alpha):
+    client.post("/api/v1/contacts", headers=_auth(alpha), json={"first_name": "A", "phone": "+61406511984"})
+    assert client.get("/api/v1/contacts/statuses", headers=_auth(alpha)).json() == ["new"]
+
+
+# ============================================================ probes
+def test_liveness_needs_nothing(client):
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_readiness_answers_503_when_the_database_is_gone(client, monkeypatch):
+    """An orchestrator routes on the status code, not the body."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.api.v1 import router as probes
+
+    class Broken:
+        def connect(self):
+            raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(probes, "engine", Broken())
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 503
+    assert response.json()["ready"] is False
+    assert response.json()["checks"]["database"] == "unavailable"
+
+
+def test_readiness_answers_200_when_ready(client):
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 200
+    assert response.json()["ready"] is True

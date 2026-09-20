@@ -1,7 +1,7 @@
 {
   "name": "outcalling-platform",
   "version": "1.0.0",
-  "description": "AI voice calling platform — web client",
+  "description": "AI voice calling platform \u2014 web client",
   "private": true,
   "scripts": {
     "dev": "vite",
@@ -33,5 +33,8 @@
     "vite": "^4.4.5",
     "vitest": "^2.1.9"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
 }

@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     signalwire_signing_key: SecretStr = SecretStr("")
     signalwire_webhook_secret: SecretStr = SecretStr("")
 
+    # Vapi's SIP ingress for bring-your-own numbers: a carrier routes an
+    # inbound DID here for the assistant to answer. Region-specific (EU
+    # organisations use sip.eu.vapi.ai), so it is configuration, not a constant.
+    vapi_sip_host: str = "sip.vapi.ai"
+
     # ------------------------------------------------------------------ voice
     #: Optional platform-level ElevenLabs key, used only to *browse* the stock
     #: voice catalogue for organisations that have not connected one of their
@@ -129,6 +134,26 @@ class Settings(BaseSettings):
     dialer_poll_interval_seconds: float = 2.0
     dialer_batch_size: int = 25
     dialer_max_concurrent_calls: int = 20
+
+    # Automatic caller-ID rotation. Evaluated on its own cadence, not every
+    # dialer tick: scoring every number is cheap but not free, and reputation
+    # moves over hours, not seconds. The daily cap exists because a rotation
+    # buys a number — a misconfigured threshold must not be able to spend an
+    # organisation's carrier balance overnight.
+    rotation_interval_seconds: int = 900
+    rotation_max_per_tenant_per_day: int = 2
+
+    # Outbound webhook delivery. Attempts are spaced by exponential backoff
+    # with jitter from the base delay up to the ceiling; after the maximum the
+    # delivery is marked failed and left for an operator to redeliver.
+    webhook_max_attempts: int = 8
+    webhook_backoff_base_seconds: int = 30
+    webhook_backoff_max_seconds: int = 21600
+    webhook_timeout_seconds: float = 10.0
+
+    # Rules. A ceiling per organisation, because every rule is evaluated on
+    # every matching event inside the transaction that produced it.
+    automation_max_rules_per_tenant: int = 50
 
     # ---------------------------------------------------------- normalisers
     @field_validator(

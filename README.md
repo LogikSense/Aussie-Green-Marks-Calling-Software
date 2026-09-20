@@ -1,179 +1,152 @@
-# Outcalling Platform
+# Outcalling — AI voice calling platform
 
-AI voice calling for outbound and inbound campaigns. Organisations connect a
-voice provider, bring phone numbers, import contacts, and run campaigns that
-call those contacts with an AI agent — within the hours they set, at the pace
-they set, honouring their own do-not-call list.
+A multi-tenant platform for outbound and inbound AI calling: campaigns dialled
+by an AI agent, hand-off to people on the organisation's own PBX, a browser
+softphone, contact CRM, phone-number inventory with reputation-based rotation,
+recordings and transcripts, reporting, signed webhooks and event rules.
 
----
-
-## Running it locally
-
-**Requirements:** Python 3.11, Node 20+, PostgreSQL 14+.
-
-### Backend
-
-```bash
-cd backend
-python3.11 -m venv venv && source venv/bin/activate
-pip install -r requirements-dev.txt
-
-cp .env.example .env          # then fill in the required values below
-alembic upgrade head          # build the schema
-uvicorn app.main:app --reload --port 8000
-```
-
-Four values are required, and the process refuses to start without them rather
-than booting into a state where every request returns 401:
-
-| Setting | How to produce it |
-|---|---|
-| `DATABASE_URL` | `postgresql://user:password@localhost:5432/outcalling` |
-| `JWT_SECRET` | `openssl rand -hex 32` |
-| `CREDENTIAL_ENCRYPTION_KEYS` | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `CORS_ALLOWED_ORIGINS` | The frontend origin, e.g. `http://localhost:8080` |
-
-Everything else is optional and degrades explicitly rather than silently.
-`python -m app.cli check` reports exactly what the current configuration can
-and cannot do.
-
-Two worth understanding:
-
-- **`PUBLIC_BASE_URL`** lets providers call back the moment something happens.
-  Without it, outbound call results are reconciled by polling instead — they
-  arrive within about a minute rather than instantly, and nothing is lost.
-  Inbound calls do need it, because there is nothing to poll for a call that
-  has not been placed yet.
-- **`REDIS_URL`** makes rate limits hold across instances. On a single process
-  the in-memory fallback is equivalent; on more than one it is not a limit.
-
-### Frontend
-
-```bash
-npm install
-npm run dev                   # http://localhost:8080, proxying /api to :8000
-```
-
-### Operator commands
-
-```bash
-cd backend && source venv/bin/activate
-
-python -m app.cli check                       # what this deployment can and cannot do
-python -m app.cli list-users
-python -m app.cli set-password you@example.com   # prompted, never an argument
-python -m app.cli create-admin
-python -m app.cli set-role them@example.com supervisor
-```
-
-A password is always prompted for and never echoed: anything on a command line
-is kept in shell history and visible to other processes through `ps`.
-
-### Tests
-
-```bash
-cd backend && pytest          # 244 tests
-npm test                      # 30 tests
-```
-
----
+Every organisation (tenant) has its own users, numbers, contacts, campaigns,
+settings and credentials. Nothing is shared across organisations except the
+platform's own carrier accounts.
 
 ## How it fits together
 
 ```
-                    ┌──────────────┐
-   browser ────────▶│   API (web)  │──────▶ PostgreSQL
-                    │  app.main    │
-                    │              │──────▶ Redis      (shared rate limits)
-                    │  + dialer    │
-                    └──────┬───────┘
-                           │
-              ┌────────────┼────────────┬─────────────┐
-              ▼            ▼            ▼             ▼
-            Vapi      SignalWire     Twilio        Telnyx
-         (AI agent)  (AI + numbers) (numbers,    (numbers)
-                                    conferences)
+ web (React, nginx) ──/api──▶ api (FastAPI) ──▶ PostgreSQL
+                                   │             Redis (shared rate limits)
+                                   ▼
+                              worker (same image)
+                          dial · reconcile · rotate · deliver webhooks
+
+ voice engines : Vapi (tenant key), SignalWire (platform)
+ carriers      : Twilio, Telnyx, SignalWire (platform) · Crazytel (tenant key)
+ voices        : ElevenLabs   inbox: Chatwoot   PBX hand-off: any SIP (e.g. FreePBX)
 ```
 
-The dialer runs inside the API process by default, so a small deployment is one
-service. Set `DIALER_ENABLED=false` to run API-only instances alongside
-dedicated workers (`python -m app.workers.dialer`); leads are claimed with
-`SELECT … FOR UPDATE SKIP LOCKED`, so any mix of the two is safe.
+* **api** serves HTTP only. It never dials.
+* **worker** runs the campaign dialer, chases calls whose callback never arrived,
+  rotates caller IDs on reputation, and delivers webhooks. **Without a worker
+  nothing is called and nothing is delivered.**
+* Migrations run as an explicit step, never on container start — two API
+  replicas starting together must not race to migrate.
 
-### Backend layout
+## Run it
 
-| Path | Responsibility |
+### With Docker (recommended)
+
+```sh
+cp backend/.env.example backend/.env    # then set the REQUIRED values (below)
+docker compose up --build
+```
+
+Open http://localhost:8080. The API is on http://localhost:8000; the web
+container proxies `/api` to it, so the browser sees one origin.
+
+`docker compose` starts PostgreSQL and Redis, runs `alembic upgrade head` once,
+then the API, the worker and the web client. Data lives in the `postgres-data`
+volume.
+
+### Locally, for development
+
+Backend (Python 3.11 — see `backend/runtime.txt`):
+
+```sh
+cd backend
+python -m venv venv && source venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env                    # set the REQUIRED values
+alembic upgrade head
+python -m app.cli check                 # says what this deployment can and cannot do
+uvicorn app.main:app --reload --port 8000
+```
+
+Web (Node 20 — see `.nvmrc`):
+
+```sh
+npm ci
+npm run dev                             # http://localhost:8080, proxies /api to :8000
+```
+
+In development the API process also runs the worker (`DIALER_ENABLED=true` by
+default). In production run it as its own process: `python -m app.workers.dialer`.
+
+## Configuration
+
+Everything is in `backend/.env.example`, with what each value does and what
+happens without it. The application **refuses to start** if a required value is
+missing, rather than booting into a state where every login returns 401.
+
+Required:
+
+| Variable | What it is |
 |---|---|
-| `app/core/` | Config, security, tenancy and role dependencies, egress guard, rate limiting, logging |
-| `app/models/` | SQLAlchemy models, one module per domain |
-| `app/providers/` | One adapter per provider behind two narrow protocols, plus markup builders and webhook signature checks |
-| `app/services/` | Business logic — dialer, reputation, billing, calls, supervision, contacts |
-| `app/api/v1/` | HTTP routes; thin, and always tenant-scoped |
-| `app/workers/` | The dialer worker loop |
-| `alembic/` | Migrations. Schema changes are a deploy step, never applied at boot |
+| `DATABASE_URL` | PostgreSQL (SQLite is for the test suite only) |
+| `JWT_SECRET` | ≥ 32 random characters: `openssl rand -hex 32` |
+| `CREDENTIAL_ENCRYPTION_KEYS` | Fernet key(s), newest first, for tenant credentials at rest |
+| `CORS_ALLOWED_ORIGINS` | Exact origins of the web client (required in production) |
 
-### Frontend layout
+Worth knowing:
 
-| Path | Responsibility |
-|---|---|
-| `src/api/` | The single HTTP client (auth, refresh-on-401, error normalisation) and the endpoint surface |
-| `src/auth/` | Session state and role helpers |
-| `src/hooks/` | `useQuery` / `useMutation` / pagination |
-| `src/components/` | Shared interface primitives, layout, charts |
-| `src/pages/` | One module per screen |
+* `PUBLIC_BASE_URL` — the HTTPS origin providers call back to. Optional for
+  outbound (results are then polled, arriving within about a minute), **required
+  for inbound AI transcripts and for answering inbound calls at all**.
+* `OUTBOUND_HTTP_ALLOWED_HOSTS` — the only hosts the server will call at a
+  tenant's request (contact-source imports, **webhook endpoints**). Empty denies
+  all; that is the safe default, not a misconfiguration.
+* `REDIS_URL` — shared rate limits across instances. Without it limits are per
+  process, which is fine for one process and not for production.
+* `ENV_FILE` — which dotenv file to read; set empty to read none (the test suite
+  and the containers do).
 
----
+`python -m app.cli check` reports all of this against the live configuration
+and flags only genuine problems.
 
-## Principles this codebase holds to
+## Database migrations
 
-These are not aspirations; they are enforced by tests, and each exists because
-its opposite was previously shipped.
+Alembic, expand/contract. `alembic upgrade head` forward; every migration is
+rehearsed reversible except `0002_drop_legacy`, which is the contract step for
+the pre-Alembic schema and deliberately does not recreate what it dropped.
 
-**Nothing is reported that was not measured.** A number with fewer than thirty
-scored calls has no health score, and the interface shows an em dash rather
-than inventing one. An answer rate with no delivered attempts behind it is
-`null`, not `0%`. Sentiment appears only when the voice provider supplied it.
+CI applies the whole chain to a fresh PostgreSQL, runs `alembic check` (models
+and migrations must agree), reverses to `0002` and re-applies.
 
-**Provider faults are never charged to the customer or the caller ID.** A call
-that fails because a provider had an outage is excluded from answer-rate
-denominators and is not billed.
+## Tests
 
-**Tenancy is structural, not remembered.** Routes receive a `TenantScope` and
-query through it; a route that forgets is a missing argument at import time
-rather than a cross-tenant read at runtime. A record belonging to another
-organisation reports "not found", never "forbidden".
+```sh
+cd backend && python -m pytest       # SQLite, pins its own environment, no .env needed
+npm test                              # vitest, jsdom, StrictMode
+```
 
-**Credit is held before the provider is contacted and settled on real
-duration.** A call that never reached the recipient costs nothing.
+The backend suite covers the tenancy boundary, provider adapters with only their
+transport replaced, billing, reputation, the dialer, inbound, hand-offs,
+webhooks and rules. It must pass on a clean checkout: it reads no developer
+`.env`.
 
-**Calling is lawful by construction.** Every attempt passes a suppression check
-and a calling-window check in the *recipient's* timezone, derived from their
-own number when the import carries none.
+## Operating it
 
-**Nothing dials itself.** Only a campaign an operator explicitly started is
-claimed from; creating one is never a destructive act.
+* **Operator commands:** `python -m app.cli --help` — list users, set roles,
+  enable/disable accounts, `check`.
+* **Probes:** `/api/v1/health` (liveness, no dependencies) and
+  `/api/v1/health/ready` (503 until the database answers).
+* **Webhooks:** signed `X-Webhook-Signature: t=<ts>,v1=<HMAC-SHA256(secret, "ts.body")>`
+  over the exact bytes sent; retried with backoff; every attempt visible under
+  Settings → Webhooks with *Send again*.
+* **Rotating credential keys:** put the new Fernet key first in
+  `CREDENTIAL_ENCRYPTION_KEYS`, keep the old one listed until every stored
+  credential has been re-saved.
+* **Providers:** each organisation enters its own Vapi, ElevenLabs and Crazytel
+  keys under Settings. Twilio, Telnyx and SignalWire are platform accounts set
+  in the environment.
 
-**A call always resolves.** Webhooks are the fast path, not the only path. Any
-call that goes quiet is polled and folded in through the same code a callback
-would have taken, so billing settles, the lead advances and the caller ID is
-scored whether or not the event was ever delivered.
+## Repository layout
 
----
-
-## Deploying
-
-`render.yaml` describes the full stack: managed PostgreSQL, a Redis instance
-for shared rate limits, the API, and the static frontend.
-
-Two things must be set by hand in the dashboard, because generating them
-automatically would be wrong:
-
-- **`CREDENTIAL_ENCRYPTION_KEYS`** — regenerating it makes every stored
-  provider credential undecryptable. To rotate, put the new key first and keep
-  the previous one listed until every credential has been re-saved.
-- **`OUTBOUND_HTTP_ALLOWED_HOSTS`** — the allowlist for URLs tenants can point
-  the server at. Empty denies everything, which is the safe default; a tenant's
-  CRM endpoint will not be called until its host is listed.
-
-Migrations run as `preDeployCommand`, so two instances starting together cannot
-race to alter the same tables.
+```
+backend/app/api/v1      routes (one module per resource)
+backend/app/services    the product's behaviour — dialer, billing, reputation, calls, …
+backend/app/providers   voice engines and carriers behind two small contracts
+backend/app/models      SQLAlchemy models · alembic/versions migrations
+backend/tests           pytest
+src/                    React client · src/__tests__ vitest
+deploy/                 nginx configuration for the web image
+docs/                   proposal gap analysis and build list
+```

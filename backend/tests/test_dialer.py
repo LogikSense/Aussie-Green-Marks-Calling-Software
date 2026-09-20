@@ -558,3 +558,38 @@ def test_a_vapi_campaign_without_bridged_numbers_keeps_the_organisation_setting(
         is None
     )
     assert dialer.provider_number_id(db, campaign, None) == "vapi-owned-1"
+
+
+# ================================================= who the AI may dial from
+def test_a_persons_number_is_never_dialled_by_a_campaign(db, setup):
+    """A customer rung by the AI from the number they then call back to reach
+    a person is the confusion this prevents. Previously every active number
+    was in the pool, an agent's softphone number included."""
+    from app.models import NumberAssignment
+
+    tenant, owner, _ = setup
+    theirs = _number(db, tenant, e164="+61283193000", country="AU")
+    theirs.assigned_to_user_id = owner.id
+    theirs.assignment_type = NumberAssignment.AGENT.value
+    db.flush()
+
+    assert dialer.select_caller_id(
+        db, tenant_id=tenant.id, provider=Provider.SIGNALWIRE, destination="+61406511984"
+    ) is None
+
+
+def test_ai_assigned_and_unassigned_numbers_are_the_pool(db, setup):
+    from app.models import NumberAssignment
+
+    tenant, _, _ = setup
+    pool = _number(db, tenant, e164="+61283193001", country="AU")
+    pool.assignment_type = NumberAssignment.AI.value
+    unassigned = _number(db, tenant, e164="+61283193002", country="AU")
+    db.flush()
+
+    chosen = {
+        dialer.select_caller_id(
+            db, tenant_id=tenant.id, provider=Provider.SIGNALWIRE, destination="+61406511984"
+        ).id
+    }
+    assert chosen <= {pool.id, unassigned.id}

@@ -18,6 +18,7 @@ Behaviour that matters in production:
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 import os
 import secrets
@@ -30,7 +31,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.calling import CampaignLead
 from app.models.enums import LeadStatus
-from app.services import dialer, reconciliation
+from app.services import dialer, numbers as number_service, reconciliation, webhooks as webhook_service
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,9 @@ class DialerWorker:
         self._wakeup = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        # Monotonic clock, so a wall-clock jump cannot skip or double a pass.
+        # Zero means "never", so the first pass runs on the first tick.
+        self._last_rotation_at: float = 0.0
 
     # ----------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -179,8 +183,46 @@ class DialerWorker:
         # one process's pacing — and because a deployment that cannot receive
         # webhooks still needs its calls to resolve.
         reconciled = await self._reconcile()
+        await self._rotate_if_due()
+        delivered = await self._deliver_webhooks()
 
-        return result.dialled > 0 or reconciled
+        return result.dialled > 0 or reconciled or delivered
+
+    async def _deliver_webhooks(self) -> bool:
+        """Send due events. Cheap when there are none: one indexed query."""
+        try:
+            with SessionLocal() as db:
+                outcome = await webhook_service.run_delivery_pass(db)
+            if outcome.attempted:
+                logger.info(
+                    "webhook_pass worker_id=%s attempted=%s delivered=%s retried=%s failed=%s",
+                    self.worker_id, outcome.attempted, outcome.delivered, outcome.retried, outcome.failed,
+                )
+            return outcome.attempted > 0
+        except Exception:
+            logger.exception("webhook_pass_failed worker_id=%s", self.worker_id)
+            return False
+
+    async def _rotate_if_due(self) -> None:
+        """Score caller IDs and retire the ones that have earned it.
+
+        On its own cadence rather than every tick: reputation moves over
+        hours, and each rotation spends money. Never allowed to stop dialling.
+        """
+        now = time.monotonic()
+        if now - self._last_rotation_at < settings.rotation_interval_seconds:
+            return
+        self._last_rotation_at = now
+        try:
+            with SessionLocal() as db:
+                outcome = await number_service.run_rotation_pass(db)
+            if outcome.rotated or outcome.capped or outcome.failed:
+                logger.info(
+                    "rotation_pass worker_id=%s examined=%s rotated=%s capped=%s failed=%s",
+                    self.worker_id, outcome.examined, outcome.rotated, outcome.capped, outcome.failed,
+                )
+        except Exception:
+            logger.exception("rotation_pass_failed worker_id=%s", self.worker_id)
 
     async def _reconcile(self) -> bool:
         try:
