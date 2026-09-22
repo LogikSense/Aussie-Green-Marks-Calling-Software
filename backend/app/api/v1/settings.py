@@ -39,6 +39,7 @@ from app.schemas.models import (
     WebhookTestOut,
 )
 from app.services import (
+    calls as call_service,
     carriers as carrier_service,
     chatwoot as chatwoot_service,
     events,
@@ -88,6 +89,8 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         ),
         crm_api_key_masked=mask_secret(decrypt_secret(row.crm_api_key)),
         chatwoot_access_token_masked=mask_secret(decrypt_secret(row.chatwoot_access_token)),
+        chatwoot_webhook_secret_set=bool(decrypt_secret(row.chatwoot_webhook_secret)),
+        chatwoot_webhook_url=call_service.callback_url(f"/api/v1/webhooks/chatwoot/{scope.tenant_id}") or "",
         available_voice_providers=configured_voice_providers(scope.db, scope.tenant_id),
         available_number_providers=configured_number_providers(scope.db, scope.tenant_id),
         webhooks_reachable=app_settings.public_base_url.startswith("https://"),
@@ -220,6 +223,7 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         "vapi_api_key",
         "crm_api_key",
         "chatwoot_access_token",
+        "chatwoot_webhook_secret",
         "webhook_secret",
         "elevenlabs_api_key",
         "crazytel_api_key",

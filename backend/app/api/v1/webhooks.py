@@ -353,12 +353,16 @@ async def chatwoot_webhook(
     request: Request,
     db: DbSession,
     x_chatwoot_signature: Annotated[Optional[str], Header()] = None,
+    x_chatwoot_timestamp: Annotated[Optional[str], Header()] = None,
 ) -> dict:
     """Inbound Chatwoot events.
 
     The tenant is named in the path and the signature is verified against
     *that* tenant's secret, so one organisation cannot write contacts into
     another's account. The previous handler wrote contacts with no tenant at all.
+
+    Only contact events are acted on. Conversations and messages are read from
+    Chatwoot when the inbox is open, so a missed delivery loses nothing.
     """
     body = await request.body()
 
@@ -370,18 +374,19 @@ async def chatwoot_webhook(
 
     webhook_auth.verify_chatwoot(
         signature=x_chatwoot_signature,
+        timestamp=x_chatwoot_timestamp,
         body=body,
         secret=decrypt_secret(row.chatwoot_webhook_secret),
     )
 
     payload = await _json(request)
-    if payload.get("event") == "contact_created":
+    if payload.get("event") in ("contact_created", "contact_updated"):
         from app.services.chatwoot import upsert_contact_from_webhook
 
-        sender = payload.get("contact") or payload.get("sender") or {}
-        if isinstance(sender, dict):
-            upsert_contact_from_webhook(db, tenant_id=tenant_id, sender=sender)
-            db.commit()
+        # Chatwoot merges the contact's own fields into the payload beside
+        # ``event``; there is no ``contact`` wrapper.
+        upsert_contact_from_webhook(db, tenant_id=tenant_id, contact=payload)
+        db.commit()
 
     return ACKNOWLEDGED
 

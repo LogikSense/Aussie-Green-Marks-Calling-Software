@@ -427,3 +427,56 @@ describe('organisation voice settings', () => {
     );
   });
 });
+
+// ============================================================ shared inbox
+describe('shared inbox settings', () => {
+  const settingsWith = (overrides) => ({
+    voice_ai_provider: 'signalwire',
+    ai_agent_prompt: '',
+    vapi_assistant_id: '',
+    vapi_phone_number_id: '',
+    crm_endpoint: '',
+    webhook_url: '',
+    chatwoot_url: 'https://app.chatwoot.com',
+    chatwoot_account_id: '12',
+    auto_rotation_enabled: true,
+    min_health_threshold: 40,
+    voice_settings: null,
+    vapi_api_key_masked: '',
+    crm_api_key_masked: '',
+    chatwoot_access_token_masked: '••••abcd',
+    chatwoot_webhook_secret_set: false,
+    chatwoot_webhook_url: '',
+    elevenlabs_api_key_masked: '',
+    available_voice_providers: ['signalwire'],
+    available_number_providers: [],
+    webhooks_reachable: true,
+    voice_catalogue_available: false,
+    ...overrides,
+  });
+
+  it('shows the address to register in Chatwoot and takes the webhook secret', async () => {
+    endpoints.settings.get.mockResolvedValue(
+      settingsWith({ chatwoot_webhook_url: 'https://api.example.com/api/v1/webhooks/chatwoot/7' }),
+    );
+    endpoints.settings.engines.mockResolvedValue([]);
+
+    renderPage(<SettingsPage />);
+
+    const address = await screen.findByLabelText(/Webhook address/i);
+    expect(address).toHaveValue('https://api.example.com/api/v1/webhooks/chatwoot/7');
+    expect(address).toHaveAttribute('readonly');
+    expect(screen.getByLabelText(/Webhook secret/i)).toBeInTheDocument();
+    expect(screen.getByText(/contact_created/)).toBeInTheDocument();
+  });
+
+  it('explains why there is no webhook address before the public origin is set', async () => {
+    endpoints.settings.get.mockResolvedValue(settingsWith({ webhooks_reachable: false }));
+    endpoints.settings.engines.mockResolvedValue([]);
+
+    renderPage(<SettingsPage />);
+
+    expect(await screen.findByLabelText(/Webhook address/i)).toHaveValue('');
+    expect(screen.getByText(/Available once an administrator sets/i)).toBeInTheDocument();
+  });
+});

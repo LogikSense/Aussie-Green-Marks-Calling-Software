@@ -178,19 +178,46 @@ def verify_telnyx(
 
 
 # ----------------------------------------------------------------- Chatwoot
-def verify_chatwoot(*, signature: Optional[str], body: bytes, secret: str) -> None:
-    """Validate ``X-Chatwoot-Signature`` (HMAC-SHA256 of the raw body).
+def verify_chatwoot(
+    *,
+    signature: Optional[str],
+    timestamp: Optional[str],
+    body: bytes,
+    secret: str,
+    tolerance_seconds: int = 300,
+) -> None:
+    """Validate ``X-Chatwoot-Signature`` over ``timestamp.body``.
+
+    Chatwoot signs each delivery as ``sha256=<hex>``: an HMAC-SHA256, keyed
+    with the webhook's secret, of the Unix timestamp it sends in
+    ``X-Chatwoot-Timestamp``, a dot, and the raw JSON body. The timestamp is
+    part of the signed material, so a captured delivery cannot be replayed
+    once it is older than the tolerance.
 
     The secret is per-tenant, because each organisation connects its own
     Chatwoot account.
     """
+    import time
+
     if not secret:
         raise _reject("chatwoot", "no_secret_configured")
-    if not signature:
+    if not signature or not timestamp:
         raise _reject("chatwoot", "missing_signature")
 
-    expected = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, signature.strip().lower()):
+    try:
+        age = abs(time.time() - int(timestamp))
+    except (TypeError, ValueError):
+        raise _reject("chatwoot", "bad_timestamp")
+    if age > tolerance_seconds:
+        raise _reject("chatwoot", "timestamp_outside_tolerance")
+
+    expected = hmac.new(
+        secret.encode("utf-8"), f"{timestamp}.".encode("utf-8") + body, hashlib.sha256
+    ).hexdigest()
+    provided = signature.strip().lower()
+    if provided.startswith("sha256="):
+        provided = provided[len("sha256="):]
+    if not hmac.compare_digest(expected, provided):
         raise _reject("chatwoot", "signature_mismatch")
 
 

@@ -238,17 +238,41 @@ def test_unconfigured_secret_rejects_rather_than_bypasses(monkeypatch):
         webhook_auth.verify_signalwire_json(signature="anything", body=b"{}")
 
 
-def test_chatwoot_signature_covers_the_body():
-    body = b'{"event":"message_created"}'
+def test_chatwoot_signature_is_sha256_over_timestamp_and_body():
+    """Chatwoot signs ``"<timestamp>.<body>"`` and sends ``sha256=<hex>``."""
+    import time
+
+    body = b'{"event":"contact_created"}'
     secret = "tenant-secret"
-    good = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    timestamp = str(int(time.time()))
+    good = "sha256=" + hmac.new(
+        secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256
+    ).hexdigest()
 
-    webhook_auth.verify_chatwoot(signature=good, body=body, secret=secret)
+    webhook_auth.verify_chatwoot(signature=good, timestamp=timestamp, body=body, secret=secret)
 
+    # The body is bound in.
     with pytest.raises(AuthenticationError):
         webhook_auth.verify_chatwoot(
-            signature=good, body=b'{"event":"tampered"}', secret=secret
+            signature=good, timestamp=timestamp, body=b'{"event":"tampered"}', secret=secret
         )
+    # So is the timestamp: the same signature over another timestamp fails.
+    with pytest.raises(AuthenticationError):
+        webhook_auth.verify_chatwoot(
+            signature=good, timestamp=str(int(timestamp) + 1), body=body, secret=secret
+        )
+    # A correctly signed but old delivery is a replay.
+    stale = str(int(time.time()) - 3600)
+    stale_signature = "sha256=" + hmac.new(
+        secret.encode(), f"{stale}.".encode() + body, hashlib.sha256
+    ).hexdigest()
+    with pytest.raises(AuthenticationError):
+        webhook_auth.verify_chatwoot(
+            signature=stale_signature, timestamp=stale, body=body, secret=secret
+        )
+    # No timestamp header at all is not a signature.
+    with pytest.raises(AuthenticationError):
+        webhook_auth.verify_chatwoot(signature=good, timestamp=None, body=body, secret=secret)
 
 
 def test_signalwire_json_signature_accepts_prefixed_form(monkeypatch):
