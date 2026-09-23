@@ -853,13 +853,21 @@ def crazytel(monkeypatch):
         return SimpleNamespace(trunk=None, number=number, trunk_created=True)
 
     monkeypatch.setattr(carrier_service, "bridge_number", _bridge)
+
+    async def _inbound(db, *, number, engine=None):
+        state.inbound_enabled.append(number.phone_number)
+
+    state.inbound_enabled = []
+    monkeypatch.setattr(carrier_service, "enable_inbound", _inbound)
     return state
 
 
-def _enable_crazytel(client, session):
-    client.put(
-        "/api/v1/settings", headers=_auth(session), json={"crazytel_api_key": "ct_live_key"}
-    )
+def _enable_crazytel(client, session, *, with_voice_engine=True):
+    payload = {"crazytel_api_key": "ct_live_key"}
+    if with_voice_engine:
+        # Crazytel numbers are dialled through Vapi, so buying one needs a key.
+        payload["vapi_api_key"] = "vapi_test_key"
+    client.put("/api/v1/settings", headers=_auth(session), json=payload)
 
 
 def test_a_carrier_appears_only_once_its_key_is_entered(client, alpha, crazytel):
@@ -949,6 +957,144 @@ def test_registering_then_buying_bridges_the_number_in_one_step(
     _, sent = crazytel.purchases[0]
     assert (sent.address_id, sent.person_id) == ("addr-1", "person-1")
     assert crazytel.bridged == ["+61283193000"]
+
+
+def test_an_existing_address_and_holder_can_be_chosen_one_at_a_time(client, alpha, crazytel):
+    """A live account already had an address and a holder on file. Choosing the
+    address first must not fail for want of the holder — that was what the
+    operator saw as "Some fields need attention"."""
+    _enable_crazytel(client, alpha)
+    crazytel.addresses.append({"id": "addr-9", "nickname": "Unit 1, 8 Kathy Ct"})
+    crazytel.owners.append({"id": "person-9", "given_name": "Bipin", "last_name": "Panjari"})
+
+    first = client.put(
+        "/api/v1/carriers/crazytel/registration",
+        headers=_auth(alpha),
+        json={"address_id": "addr-9"},
+    )
+    assert first.status_code == 200, first.text
+    assert (first.json()["address_id"], first.json()["person_id"]) == ("addr-9", None)
+
+    second = client.put(
+        "/api/v1/carriers/crazytel/registration",
+        headers=_auth(alpha),
+        json={"person_id": "person-9"},
+    )
+    assert second.status_code == 200, second.text
+    assert (second.json()["address_id"], second.json()["person_id"]) == ("addr-9", "person-9")
+    assert client.get(
+        "/api/v1/numbers/providers/crazytel/capabilities", headers=_auth(alpha)
+    ).json()["registered"] is True
+
+    # Choosing nothing, or something the carrier does not hold, is refused with a reason.
+    assert client.put(
+        "/api/v1/carriers/crazytel/registration", headers=_auth(alpha), json={}
+    ).status_code == 422
+    stale = client.put(
+        "/api/v1/carriers/crazytel/registration",
+        headers=_auth(alpha),
+        json={"address_id": "addr-gone"},
+    )
+    assert stale.status_code == 422
+    assert "not registered with the carrier" in stale.json()["error"]["message"]
+
+
+def test_buying_a_carrier_number_needs_the_voice_engine_before_money_moves(client, alpha, crazytel):
+    """The carrier charges on sale. Without a Vapi key nothing could dial the
+    number, so the purchase is refused first — and says what to add."""
+    _enable_crazytel(client, alpha, with_voice_engine=False)
+    client.post("/api/v1/carriers/crazytel/addresses", headers=_auth(alpha), json={"city": "Sydney", "state": "NSW", "postcode": "2000"})
+    client.post("/api/v1/carriers/crazytel/owners", headers=_auth(alpha), json={"name_1": "Vance", "name_2": "Marcus", "title": "Mr", "person_type": "B", "contact_number": "+61406511984", "nickname": "Acme", "contact_name_1": "Marcus", "contact_name_2": "Vance", "birthdate": "1985-04-12"})
+
+    response = client.post(
+        "/api/v1/numbers", headers=_auth(alpha),
+        json={"provider": "crazytel", "phone_number": "+61283193000"},
+    )
+
+    assert response.status_code == 503
+    assert "vapi" in response.json()["error"]["message"].lower()
+    assert crazytel.purchases == [], "nothing should reach the carrier"
+
+
+def test_a_failed_connection_after_purchase_keeps_the_number_and_can_be_retried(
+    client, alpha, crazytel, monkeypatch
+):
+    """Once the carrier has sold the number it is the organisation's, whatever
+    happens next. It must be recorded, shown as not connected with the reason,
+    and connectable again — never rolled back into a number they pay for and
+    cannot see."""
+    from app.core.errors import ProviderError
+    from app.services import carriers as carrier_service
+
+    _enable_crazytel(client, alpha)
+    client.post("/api/v1/carriers/crazytel/addresses", headers=_auth(alpha), json={"city": "Sydney", "state": "NSW", "postcode": "2000"})
+    client.post("/api/v1/carriers/crazytel/owners", headers=_auth(alpha), json={"name_1": "Vance", "name_2": "Marcus", "title": "Mr", "person_type": "B", "contact_number": "+61406511984", "nickname": "Acme", "contact_name_1": "Marcus", "contact_name_2": "Vance", "birthdate": "1985-04-12"})
+
+    async def _broken(db, *, number, engine=None):
+        raise ProviderError("Vapi rejected the trunk credential.", provider="vapi")
+
+    working = carrier_service.bridge_number
+    monkeypatch.setattr(carrier_service, "bridge_number", _broken)
+
+    bought = client.post(
+        "/api/v1/numbers", headers=_auth(alpha),
+        json={"provider": "crazytel", "phone_number": "+61283193000"},
+    )
+    assert bought.status_code == 201, bought.text
+    body = bought.json()
+    assert body["bridged"] is False
+    assert "Vapi rejected" in body["connection_issue"]
+    assert crazytel.purchases, "the carrier sold it"
+
+    listed = client.get("/api/v1/numbers", headers=_auth(alpha)).json()["items"]
+    assert [item["phone_number"] for item in listed] == ["+61283193000"]
+
+    # Still broken: the retry says why, and the number stays.
+    retry = client.post(f"/api/v1/numbers/{body['id']}/connect", headers=_auth(alpha))
+    assert retry.status_code == 409
+    assert "Vapi rejected" in retry.json()["error"]["message"]
+
+    # Fixed: the retry connects it.
+    monkeypatch.setattr(carrier_service, "bridge_number", working)
+    retry = client.post(f"/api/v1/numbers/{body['id']}/connect", headers=_auth(alpha))
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["bridged"] is True
+    assert retry.json()["connection_issue"] is None
+
+
+def test_connecting_a_number_the_ai_answers_also_wires_inbound(client, alpha, crazytel, monkeypatch):
+    """Found live: a bought number showed "AI agent answers" (the default policy)
+    while the carrier still routed its calls to a busy tone, because inbound
+    was only wired when the policy was *changed*. Connecting now wires it."""
+    from app.core.errors import ValidationError
+    from app.services import carriers as carrier_service
+
+    _enable_crazytel(client, alpha)
+    client.post("/api/v1/carriers/crazytel/addresses", headers=_auth(alpha), json={"city": "Sydney", "state": "NSW", "postcode": "2000"})
+    client.post("/api/v1/carriers/crazytel/owners", headers=_auth(alpha), json={"name_1": "Vance", "name_2": "Marcus", "title": "Mr", "person_type": "B", "contact_number": "+61406511984", "nickname": "Acme", "contact_name_1": "Marcus", "contact_name_2": "Vance", "birthdate": "1985-04-12"})
+
+    bought = client.post(
+        "/api/v1/numbers", headers=_auth(alpha),
+        json={"provider": "crazytel", "phone_number": "+61283193000"},
+    )
+    assert bought.status_code == 201, bought.text
+    assert bought.json()["bridged"] is True
+    assert bought.json()["connection_issue"] is None
+    assert crazytel.inbound_enabled == ["+61283193000"]
+
+    # When the inbound side cannot be wired (no assistant chosen yet), the
+    # number is still connected for outbound and the reason is spelled out.
+    async def _no_assistant(db, *, number, engine=None):
+        raise ValidationError("Set the organisation's Vapi assistant under Settings first.")
+
+    monkeypatch.setattr(carrier_service, "enable_inbound", _no_assistant)
+    retry = client.post(f"/api/v1/numbers/{bought.json()['id']}/connect", headers=_auth(alpha))
+    assert retry.status_code == 409
+    message = retry.json()["error"]["message"]
+    assert message.startswith("Connected for outbound calls.")
+    assert "Vapi assistant" in message
+    listed = client.get("/api/v1/numbers", headers=_auth(alpha)).json()["items"][0]
+    assert listed["bridged"] is True
 
 
 def test_registration_is_admin_only(client, alpha, crazytel):

@@ -107,6 +107,7 @@ def record_inbound(
     number: PhoneNumber,
     caller: str,
     provider_call_id: str,
+    engine: Optional[Provider] = None,
 ) -> Call:
     """Record a call someone made *to* us, at the moment it is answered.
 
@@ -120,8 +121,12 @@ def record_inbound(
     on an outbound credit hold, likewise leaves an inbound call alone.
     Idempotent on the carrier's id, because carriers retry webhooks.
     """
+    # The provider on the row is whoever reports on the call and can be asked
+    # about it later: the carrier when it answers itself, or the voice engine
+    # a bought-in number is bridged to (a Crazytel number answered by Vapi).
+    provider = engine or number.provider
     existing = find_by_provider_call_id(
-        db, provider=number.provider, provider_call_id=provider_call_id
+        db, provider=provider, provider_call_id=provider_call_id
     )
     if existing is not None:
         return existing
@@ -139,7 +144,7 @@ def record_inbound(
     call = create_call(
         db,
         tenant_id=number.tenant_id,
-        provider=number.provider,
+        provider=provider,
         to_number=number.phone_number,
         from_number=None,
         customer=customer,

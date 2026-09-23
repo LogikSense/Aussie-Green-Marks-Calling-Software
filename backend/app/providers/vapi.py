@@ -14,6 +14,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
+from app.core.config import settings
 from app.core.errors import ProviderError, ProviderNotConfiguredError
 from app.models.enums import CallStatus, Provider
 from app.providers.base import (
@@ -24,6 +25,7 @@ from app.providers.base import (
     OutboundCallRequest,
     PlacedCall,
     ProviderCredentials,
+    SipDestination,
     SipTrunk,
     VoiceSpec,
 )
@@ -347,6 +349,36 @@ class VapiProvider:
             {"ip": address, "inboundEnabled": True} for address in inbound_ips
         ]
         await self._request("PATCH", f"/credential/{credential_id}", json={"gateways": gateways})
+
+    @staticmethod
+    def inbound_sip_destination(credential_id: str, phone_number: str) -> SipDestination:
+        """Where a carrier must send calls for a number on a BYO trunk.
+
+        Vapi matches an inbound call to a trunk by the *host* it was sent to:
+        ``<credential_id>.sip.vapi.ai`` (documented under "SIP trunk", inbound).
+        The bare regional host does not identify a trunk, and a call sent there
+        is dropped before Vapi even creates a call record — found live as a
+        ring that ends. The user part is the number as Vapi holds it. Vapi
+        listens on 5060 for UDP and TCP (documented under "SIP networking").
+        """
+        return SipDestination(
+            user=phone_number, host=f"{credential_id}.{settings.vapi_sip_host}", port=5060
+        )
+
+    async def set_number_server(self, number_id: str, *, url: str, secret: str) -> None:
+        """Where Vapi reports calls on this number, and what it presents.
+
+        Set on the number rather than the assistant, so every call on a number
+        this platform connected reports here — inbound and outbound — without
+        the organisation configuring anything in Vapi's dashboard. The secret
+        travels as the ``x-vapi-secret`` header, which is what the webhook
+        checks.
+        """
+        await self._request(
+            "PATCH",
+            f"/phone-number/{number_id}",
+            json={"server": {"url": url, "headers": {"x-vapi-secret": secret}}},
+        )
 
     async def set_number_assistant(self, number_id: str, assistant_id: Optional[str]) -> None:
         """Which assistant answers when this number is rung. None detaches."""

@@ -47,6 +47,7 @@ from app.providers.base import (
     NumberSearch,
     ProviderCredentials,
     PurchasedNumber,
+    SipDestination,
     SipTrunk,
 )
 
@@ -69,15 +70,45 @@ MAX_SEARCH_RESULTS = 10
 #: Countries whose inventory this carrier sells.
 SUPPORTED_COUNTRIES = ("AU", "NZ")
 
+#: The values the carrier accepts for ``state`` — the states and territories
+#: of Australia and the two islands of New Zealand, exactly as its API spells
+#: them. Published by the carrier as an enumeration, like ``number_type``.
+#: They cannot be read from inventory: an unfiltered inventory search returns
+#: nothing (verified live), and a filtered one returns at most ten numbers.
+STATES_BY_COUNTRY: Mapping[str, tuple[str, ...]] = {
+    "AU": ("ACT", "NSW", "NT", "QLD", "SA", "VIC", "WA"),
+    "NZ": ("Nth Is", "Sth Is"),
+}
+
 #: ``number_type`` values the carrier understands. Mobile matters commercially:
 #: an Australian mobile caller ID is answered at a very different rate from a
 #: landline, and no other carrier in this platform sells AU mobile DIDs.
 NUMBER_TYPES = ("geographic", "mobile", "special-rate", "tollfree")
 
+#: The hosts Crazytel signals from. Its generic SIP host is geographically
+#: load-balanced and resolves to one address from any given place, while its
+#: documented regional proxies are separate addresses — and an inbound call
+#: may be sent from any of them. A voice engine that matches incoming calls
+#: by source address must know all of them, not just the one the trunk's
+#: domain happened to resolve to (found live: calls answered "busy").
+#: Documented at help.crazytel.com.au ("Creating a Register Based SIP Trunk").
+SIGNALLING_HOSTS = (
+    "sip.crazytel.net.au",
+    "sip.biz.crazytel.net.au",
+    "brisbane.sip.crazytel.net.au",
+    "sydney.sip.crazytel.net.au",
+    "melbourne.sip.crazytel.net.au",
+    "perth.sip.crazytel.net.au",
+)
+
 #: Route types accepted by the DID configuration endpoint. Only the two this
 #: platform uses are named; the carrier accepts more.
 ROUTE_DEVICE = "device"
 ROUTE_URI = "uri"
+
+
+class NothingMatched(ProviderError):
+    """The carrier answered 404 to a listing: nothing matched, not a fault."""
 
 
 class CrazytelProvider:
@@ -96,6 +127,8 @@ class CrazytelProvider:
     requires_bridge = True
     #: Transport only; AI inbound is reached by bridging the DID to Vapi.
     hosts_inbound_agent = False
+    #: Every host inbound calls may be signalled from; see ``SIGNALLING_HOSTS``.
+    signalling_hosts = SIGNALLING_HOSTS
 
     def __init__(self, credentials: ProviderCredentials, *, timeout: float = 30.0):
         key = (credentials.api_key or "").strip()
@@ -164,6 +197,15 @@ class CrazytelProvider:
                 provider=PROVIDER_LABEL,
                 upstream=response.text[:500],
             )
+        if response.status_code == 404:
+            # The carrier uses 404 for "no rows matched", including an account
+            # that simply owns no numbers yet (verified live). Callers that list
+            # decide whether that is empty or an error; nobody else should.
+            raise NothingMatched(
+                _readable_error(response),
+                provider=PROVIDER_LABEL,
+                upstream=response.text[:500],
+            )
         if response.status_code >= 400:
             raise ProviderError(
                 _readable_error(response),
@@ -205,11 +247,9 @@ class CrazytelProvider:
         )
         # The carrier returns at most ten; honour a smaller ask, never claim a
         # larger one was satisfied.
-        return [
-            _available(item)
-            for item in _as_list(payload)[: min(query.limit, MAX_SEARCH_RESULTS)]
-            if item.get("did_number")
-        ]
+        return _readable(
+            _as_list(payload)[: min(query.limit, MAX_SEARCH_RESULTS)], _available, what="for sale"
+        )
 
     async def purchase_number(
         self,
@@ -272,12 +312,12 @@ class CrazytelProvider:
         return True
 
     async def list_owned_numbers(self, *, limit: int = 100) -> list[PurchasedNumber]:
-        payload = await self._request("GET", "/v1/phone-numbers")
-        return [
-            _purchased(item)
-            for item in _as_list(payload)[:limit]
-            if item.get("did_number")
-        ]
+        try:
+            payload = await self._request("GET", "/v1/phone-numbers")
+        except NothingMatched:
+            # A new account: no numbers is the ordinary state, not a failure.
+            return []
+        return _readable(_as_list(payload)[:limit], _purchased, what="owned")
 
     async def fetch_attestation(self, phone_number: str) -> Optional[AttestationInfo]:
         """Crazytel exposes no STIR/SHAKEN API.
@@ -289,19 +329,19 @@ class CrazytelProvider:
         """
         return None
 
-    async def route_to_uri(self, phone_number: str, *, sip_host: str) -> bool:
-        """Send this DID's inbound calls to a SIP host, addressed by the DID.
+    async def route_to_uri(self, phone_number: str, *, destination: SipDestination) -> bool:
+        """Send this DID's inbound calls to a SIP destination.
 
-        Composed as ``sip:<national number>@<host>``: the engine identifies the
-        called number from the request URI's user part. ``uri`` is the route
-        type Crazytel documents for this; the destination string's exact
-        format is not documented beyond that and must be confirmed on a live
-        account — flagged in the build list.
+        Crazytel's rule for a ``uri`` route (knowledge base, "Call Forwarding
+        Options Explained"): ``user@host:port`` — the port is required and the
+        destination "must not" carry a ``sip:`` prefix. Its API accepted a
+        ``sip:`` form without complaint and then could not deliver the call
+        (found live: ringing that ended, and nothing at the far end).
         """
-        did = _did(phone_number)
-        return await self.route_number(
-            phone_number, route=ROUTE_URI, destination=f"sip:{did}@{sip_host}"
-        )
+        if not destination.user or not destination.host:
+            raise ValidationError("The inbound destination needs a user and a host.")
+        spelled = f"{destination.user}@{destination.host}:{destination.port}"
+        return await self.route_number(phone_number, route=ROUTE_URI, destination=spelled)
 
     async def route_number(
         self, phone_number: str, *, route: str, destination: str
@@ -340,21 +380,19 @@ class CrazytelProvider:
         return _created_id(payload, what="account holder")
 
     async def list_states(self, country: str = "AU") -> list[str]:
-        """Distinct states with inventory, read from the carrier.
+        """The states the carrier lets a search be narrowed to.
 
-        Derived from what is actually for sale rather than from a list of
-        Australian states held here, which would offer an operator a state the
-        carrier has no numbers in.
+        These are the carrier's own accepted values for its ``state`` filter,
+        not a guess at geography: the same vocabulary its cities endpoint is
+        keyed by. Whether a given state has inventory is answered by the
+        search itself, which reports "nothing found" for that state.
         """
-        payload = await self._request(
-            "GET", "/v1/phone-numbers/available-numbers/", params={"country": country}
-        )
-        seen = {
-            str(item.get("state")).strip()
-            for item in _as_list(payload)
-            if item.get("state")
-        }
-        return sorted(seen)
+        code = (country or "AU").strip().upper()
+        if code not in STATES_BY_COUNTRY:
+            raise ValidationError(
+                f"Crazytel sells numbers in {' and '.join(SUPPORTED_COUNTRIES)}, not {code}."
+            )
+        return list(STATES_BY_COUNTRY[code])
 
     async def list_cities(self, state: str) -> list[str]:
         payload = await self._request(
@@ -394,32 +432,40 @@ class CrazytelProvider:
     ) -> SipTrunk:
         """Create a trunk for a voice engine to dial out through.
 
-        The caller ID must already be verified with the carrier, and there is no
-        API to submit one for verification — so this checks first and says so
-        plainly, rather than surfacing the carrier's validation error.
+        The caller ID must be verified with the carrier. Per the carrier's
+        documentation, "any numbers purchased on your account automatically
+        become verified numbers", so a DID bought through this platform
+        qualifies as soon as it is bought — the verified-caller-ID listing is
+        not consulted first, because it does not list purchased DIDs (found
+        live: a just-bought number was refused on that check). The carrier is
+        the authority; if it declines the caller ID, its reason is passed on
+        with what to do about it.
 
         The password is never returned by the carrier. Whatever calls this is
         responsible for storing it; see :func:`generate_trunk_password`.
         """
         number = _did(caller_id_number)
-        verified = {_digits(value) for value in await self.list_verified_caller_ids()}
-        if _digits(number) not in verified:
-            raise ValidationError(
-                f"{caller_id_number} is not a verified caller ID on this Crazytel "
-                "account, so a trunk cannot be created for it. Verify it in the "
-                "Crazytel portal first — their API has no endpoint for this."
+        try:
+            payload = await self._request(
+                "POST",
+                "/v1/sip-trunks/",
+                json={
+                    "password": password,
+                    "caller_id_number": number,
+                    "enabled": True,
+                    "description": description[:255],
+                },
             )
-
-        payload = await self._request(
-            "POST",
-            "/v1/sip-trunks/",
-            json={
-                "password": password,
-                "caller_id_number": number,
-                "enabled": True,
-                "description": description[:255],
-            },
-        )
+        except ProviderError as exc:
+            if "verif" in (exc.upstream or "").lower() or "caller" in (exc.upstream or "").lower():
+                raise ValidationError(
+                    f"Crazytel will not use {caller_id_number} as a caller ID: "
+                    f"{str(exc).removeprefix('Crazytel rejected the request: ')} "
+                    "A number bought on the account counts as verified; any other "
+                    "number must be verified in the Crazytel portal first, as "
+                    "their API has no endpoint for that."
+                ) from exc
+            raise
         if not isinstance(payload, Mapping) or not payload.get("id"):
             raise ProviderError(
                 "Crazytel accepted the trunk but returned no identifier.",
@@ -520,6 +566,39 @@ def _e164(value: Any, country: Optional[str]) -> str:
         f"Crazytel returned a number that could not be read: {raw[:32]}",
         provider=PROVIDER_LABEL,
     )
+
+
+def _readable(items: list[dict], mapper, *, what: str) -> list:
+    """Map the carrier's rows, dropping any whose number cannot be read.
+
+    Verified live: the carrier's inventory can include a number that is valid
+    in neither the Australian nor the New Zealand numbering plan. One such row
+    must not empty the whole search; it is logged and left out, because a
+    number this platform cannot spell is one it cannot dial from either. Only
+    when *every* row is unreadable is that surfaced, so an operator is never
+    told "nothing found" about a reply that had numbers in it.
+    """
+    readable: list = []
+    unreadable: list[str] = []
+    for item in items:
+        if not item.get("did_number"):
+            continue
+        try:
+            readable.append(mapper(item))
+        except ProviderError as exc:
+            unreadable.append(str(item.get("did_number"))[:32])
+            logger.warning(
+                "crazytel_number_unreadable kind=%s did=%s country=%s number_type=%s",
+                what, unreadable[-1], item.get("country"), item.get("number_type"),
+            )
+    if not readable and unreadable:
+        raise ProviderError(
+            f"Crazytel returned {len(unreadable)} {what} number(s) that could not be "
+            f"read, for example {unreadable[0]}. None can be used.",
+            provider=PROVIDER_LABEL,
+            upstream=", ".join(unreadable),
+        )
+    return readable
 
 
 def _available(item: Mapping[str, Any]) -> AvailableNumber:

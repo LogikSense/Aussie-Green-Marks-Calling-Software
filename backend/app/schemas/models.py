@@ -697,6 +697,10 @@ class NumberOut(Schema):
     #: carrier trunk. Until then a number from a transport-only carrier is in
     #: the inventory but cannot be called from, and the interface says so.
     bridged: bool = False
+    #: Why the number is not yet connected to the voice engine, when the
+    #: purchase succeeded but the connection step did not. The number is
+    #: bought and recorded; "Connect" retries the step.
+    connection_issue: Optional[str] = None
     #: What answers when this number is rung.
     inbound_policy: NumberInboundPolicy = NumberInboundPolicy.AI
 
@@ -789,10 +793,21 @@ class CarrierPersonRequest(Schema):
 
 
 class CarrierRegistrationSelect(Schema):
-    """Choose which registered address and holder new numbers are bought against."""
+    """Choose which registered address and holder new numbers are bought against.
 
-    address_id: Annotated[str, Field(min_length=1, max_length=64)]
-    person_id: Annotated[str, Field(min_length=1, max_length=64)]
+    Either can be chosen on its own; an operator picks the address first and
+    the holder second, and requiring both in one request made the first
+    choice fail. Registration is complete once both are set.
+    """
+
+    address_id: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+    person_id: Optional[Annotated[str, Field(min_length=1, max_length=64)]] = None
+
+    @model_validator(mode="after")
+    def _something_chosen(self) -> "CarrierRegistrationSelect":
+        if self.address_id is None and self.person_id is None:
+            raise ValueError("Choose an address or an account holder.")
+        return self
 
 
 class PurchaseNumberRequest(Schema):

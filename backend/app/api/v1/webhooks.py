@@ -11,7 +11,7 @@ stops retrying, while an unsigned or wrongly signed request is refused.
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Optional
+from typing import Annotated, Any, Mapping, Optional
 
 from fastapi import APIRouter, Depends, Form, Header, Request, Response
 from sqlalchemy.orm import Session
@@ -76,7 +76,7 @@ async def vapi_callback(
         )
         if call is None:
             return ACKNOWLEDGED
-        secret = _tenant_webhook_secret(db, call.tenant_id)
+        secret = _tenant_vapi_secret(db, call.tenant_id)
         webhook_auth.verify_vapi(signature=x_vapi_secret, body=body, secret=secret)
         supervision_service.record_agent_handoff(db, call=call, handoff=handoff)
         db.commit()
@@ -90,15 +90,45 @@ async def vapi_callback(
         db, provider=Provider.VAPI, provider_call_id=snapshot.provider_call_id
     )
     if call is None:
-        logger.info("webhook_unknown_call provider=vapi")
-        return ACKNOWLEDGED
-
-    secret = _tenant_webhook_secret(db, call.tenant_id)
-    webhook_auth.verify_vapi(signature=x_vapi_secret, body=body, secret=secret)
+        # A call *to* a number this platform connected to Vapi has no row yet:
+        # Vapi answered it directly. The number identifies the organisation,
+        # whose secret the request is then checked against.
+        number = _vapi_inbound_number(db, snapshot.raw)
+        if number is None:
+            logger.info("webhook_unknown_call provider=vapi")
+            return ACKNOWLEDGED
+        secret = _tenant_vapi_secret(db, number.tenant_id)
+        webhook_auth.verify_vapi(signature=x_vapi_secret, body=body, secret=secret)
+        customer = snapshot.raw.get("customer") if isinstance(snapshot.raw.get("customer"), dict) else {}
+        call = call_service.record_inbound(
+            db,
+            number=number,
+            caller=str(customer.get("number") or ""),
+            provider_call_id=snapshot.provider_call_id,
+            engine=Provider.VAPI,
+        )
+        logger.info(
+            "inbound_call_recorded provider=vapi tenant_id=%s number=%s call_id=%s",
+            number.tenant_id, number.phone_number, call.id,
+        )
+    else:
+        secret = _tenant_vapi_secret(db, call.tenant_id)
+        webhook_auth.verify_vapi(signature=x_vapi_secret, body=body, secret=secret)
 
     call_service.apply_snapshot(db, call=call, snapshot=snapshot)
     db.commit()
     return ACKNOWLEDGED
+
+
+def _vapi_inbound_number(db: Session, raw: Mapping[str, Any]) -> Optional[PhoneNumber]:
+    """The platform number an inbound Vapi call arrived on, if it is one of ours."""
+    if raw.get("type") != "inboundPhoneCall" or not raw.get("phoneNumberId"):
+        return None
+    return (
+        db.query(PhoneNumber)
+        .filter(PhoneNumber.voice_engine_number_id == str(raw["phoneNumberId"]))
+        .one_or_none()
+    )
 
 
 @router.post("/signalwire/status")
@@ -410,11 +440,20 @@ def _json_response(document: dict) -> Response:
     return Response(content=json.dumps(document), media_type="application/json")
 
 
-def _tenant_webhook_secret(db: Session, tenant_id: int) -> str:
+def _tenant_vapi_secret(db: Session, tenant_id: int) -> str:
+    """What Vapi presents on callbacks for this organisation.
+
+    The platform-generated secret handed to Vapi when a number was connected;
+    failing that, the organisation's own webhook secret, for an organisation
+    that configured Vapi's server URL by hand before numbers were connected
+    here.
+    """
     row = (
         db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant_id).one_or_none()
     )
-    return decrypt_secret(row.webhook_secret) if row else ""
+    if row is None:
+        return ""
+    return decrypt_secret(row.vapi_server_secret) or decrypt_secret(row.webhook_secret)
 
 
 def _signalwire_credentials() -> ProviderCredentials:

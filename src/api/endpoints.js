@@ -82,6 +82,7 @@ export const numbers = {
   available: (query, options) => api.get('/numbers/available', { ...options, query }),
   purchase: (payload) => api.post('/numbers', payload),
   sync: (provider) => api.post('/numbers/sync', undefined, { query: { provider } }),
+  connect: (id) => api.post(`/numbers/${id}/connect`),
   assign: (id, payload) => api.post(`/numbers/${id}/assign`, payload),
   setInbound: (id, policy) => api.post(`/numbers/${id}/inbound`, { policy }),
   setSpare: (id, isSpare) => api.post(`/numbers/${id}/spare`, undefined, { query: { is_spare: isSpare } }),

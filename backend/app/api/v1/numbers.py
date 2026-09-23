@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 
 from app.core.deps import AdminScope, Scope, SupervisorScope
-from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.errors import AppError, ConflictError, NotFoundError, ValidationError
 from app.core.ratelimit import NUMBER_PURCHASE_PER_TENANT, limiter
 from app.models.enums import NumberAssignment, NumberInboundPolicy, NumberStatus, Provider
 from app.models.telephony import PhoneNumber
@@ -175,6 +175,12 @@ async def purchase_number(
     if assigned_to is not None:
         scope.get(User, assigned_to, label="User")
 
+    needs_bridge = bool(number_engine(data.provider).requires_bridge)
+    if needs_bridge:
+        # Refused before money moves: the carrier charges on sale, and a number
+        # with no engine to dial it from is money spent for nothing.
+        carrier_service.require_bridge_engine(scope.db, scope.tenant_id)
+
     number = await number_service.purchase(
         scope.db,
         tenant_id=scope.tenant_id,
@@ -188,13 +194,81 @@ async def purchase_number(
             scope.db, scope.tenant_id, data.provider
         ),
     )
+    # The carrier has sold it. Record that now, before anything that can still
+    # fail: a purchase that is rolled back here is a number the organisation
+    # pays for and cannot see.
+    scope.commit()
+
     # A number from a transport-only carrier cannot dial until the voice engine
     # has been taught to reach it. Done now rather than left as a second step an
     # operator has to know about — a number in the inventory that silently
     # cannot be called from is the worst of both states.
-    if number_engine(data.provider).requires_bridge:
+    issue = await _connect(scope, number) if needs_bridge else None
+    out = _to_out(scope, number)
+    out.connection_issue = issue
+    return out
+
+
+async def _connect(scope: Scope, number: PhoneNumber) -> Optional[str]:
+    """Connect a bought number to the voice engine, keeping whatever succeeded.
+
+    The step may create a trunk at the carrier and then fail at the engine.
+    Rolling back would forget the trunk while the carrier still has it, and
+    the next attempt would create a second one; so progress is committed and
+    the failure is returned in words for the operator, who can retry.
+    """
+    try:
         await carrier_service.bridge_number(scope.db, number=number)
+    except AppError as exc:
+        logger.warning(
+            "number_connect_failed tenant_id=%s number_id=%s code=%s message=%s",
+            scope.tenant_id, number.id, exc.code, exc,
+        )
+        _commit_progress(scope)
+        return str(exc)
     scope.commit()
+
+    # Outbound is now possible. A number whose policy is "the AI answers" also
+    # needs the carrier told to send its calls to the engine, and the engine
+    # told which assistant answers — otherwise the policy reads as AI while the
+    # carrier still plays a busy tone (found live: the default policy is AI,
+    # and nothing had wired it).
+    if (
+        number.inbound_policy is NumberInboundPolicy.AI
+        and not number_engine(number.provider).hosts_inbound_agent
+    ):
+        try:
+            await carrier_service.enable_inbound(scope.db, number=number)
+        except AppError as exc:
+            logger.warning(
+                "number_inbound_enable_failed tenant_id=%s number_id=%s code=%s message=%s",
+                scope.tenant_id, number.id, exc.code, exc,
+            )
+            _commit_progress(scope)
+            return f"Connected for outbound calls. Inbound is not enabled yet: {exc}"
+        scope.commit()
+    return None
+
+
+def _commit_progress(scope: Scope) -> None:
+    try:
+        scope.commit()
+    except Exception:  # noqa: BLE001 — a broken session is rolled back, not hidden
+        scope.db.rollback()
+
+
+@router.post("/{number_id}/connect", response_model=NumberOut)
+async def connect_number(number_id: int, scope: SupervisorScope) -> NumberOut:
+    """Retry connecting a bought number to the voice engine."""
+    number = scope.get(PhoneNumber, number_id, label="Number")
+    if number.status is not NumberStatus.ACTIVE:
+        raise ConflictError("That number is not active.")
+    if not number_engine(number.provider).requires_bridge:
+        raise ValidationError("Numbers from this provider do not need connecting.")
+    carrier_service.require_bridge_engine(scope.db, scope.tenant_id)
+    issue = await _connect(scope, number)
+    if issue:
+        raise ConflictError(issue)
     return _to_out(scope, number)
 
 
@@ -364,10 +438,13 @@ async def get_registration(provider: Provider, scope: AdminScope) -> CarrierRegi
     if not hasattr(carrier, "list_addresses"):
         raise ValidationError(f"{provider.value} does not require registration.")
 
-    current = carrier_service.registration_for(scope.db, scope.tenant_id)
+    # Read each choice as stored, not through the "complete registration"
+    # gate: an address chosen without a holder yet must still show as chosen,
+    # or the screen tells the operator their choice did not take.
+    row = carrier_service.settings_row(scope.db, scope.tenant_id)
     return CarrierRegistrationOut(
-        address_id=current.address_id if current else None,
-        person_id=current.person_id if current else None,
+        address_id=(row.crazytel_address_id or "").strip() or None,
+        person_id=(row.crazytel_person_id or "").strip() or None,
         addresses=await carrier.list_addresses(),
         owners=await carrier.list_owners(),
     )
@@ -432,17 +509,19 @@ async def select_registration(
     cannot be selected and then fail at purchase time.
     """
     carrier = get_number_provider(scope.db, scope.tenant_id, provider)
-    known_addresses = {str(item.get("id")) for item in await carrier.list_addresses()}
-    known_owners = {str(item.get("id")) for item in await carrier.list_owners()}
-
-    if data.address_id not in known_addresses:
-        raise ValidationError("That address is not registered with the carrier.")
-    if data.person_id not in known_owners:
-        raise ValidationError("That account holder is not registered with the carrier.")
-
     row = carrier_service.settings_row(scope.db, scope.tenant_id)
-    row.crazytel_address_id = data.address_id
-    row.crazytel_person_id = data.person_id
+
+    if data.address_id is not None:
+        known = {str(item.get("id")) for item in await carrier.list_addresses()}
+        if data.address_id not in known:
+            raise ValidationError("That address is not registered with the carrier.")
+        row.crazytel_address_id = data.address_id
+    if data.person_id is not None:
+        known = {str(item.get("id")) for item in await carrier.list_owners()}
+        if data.person_id not in known:
+            raise ValidationError("That account holder is not registered with the carrier.")
+        row.crazytel_person_id = data.person_id
+
     scope.commit()
     return await get_registration(provider, scope)
 

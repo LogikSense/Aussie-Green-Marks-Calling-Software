@@ -23,15 +23,21 @@ and make their next purchase fail.
 from __future__ import annotations
 
 import logging
+import secrets
 from dataclasses import dataclass
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import settings as app_settings
-from app.core.errors import ConflictError, ProviderError, ValidationError
+from app.core.errors import (
+    ConflictError,
+    ProviderError,
+    ProviderNotConfiguredError,
+    ValidationError,
+)
 from app.core.http import public_ipv4_addresses
+from app.services.calls import callback_url
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.enums import Provider
 from app.models.telephony import CarrierTrunk, PhoneNumber
@@ -112,6 +118,26 @@ def require_registration(
 
 
 # -------------------------------------------------------------------- trunk
+def require_bridge_engine(db: Session, tenant_id: int, engine: Provider = BRIDGE_ENGINE):
+    """The voice engine a carrier-trunk number will be dialled through.
+
+    Checked *before* a number is bought. The carrier charges the moment it
+    sells, and finding out afterwards that the organisation has no Vapi key
+    would leave them paying for a number nothing can dial from.
+    """
+    try:
+        voice = get_voice_provider(db, tenant_id, engine)
+    except ProviderNotConfiguredError as exc:
+        raise ProviderNotConfiguredError(
+            f"Numbers from this carrier are dialled through {engine.value}. Add "
+            f"your {engine.value} API key under Settings before buying one.",
+            provider=engine.value,
+        ) from exc
+    if not hasattr(voice, "register_trunk"):
+        raise ValidationError(f"{engine.value} cannot dial out over a carrier's own SIP trunk.")
+    return voice
+
+
 async def ensure_trunk(
     db: Session, *, tenant_id: int, provider: Provider, caller_id_number: str
 ) -> tuple[CarrierTrunk, bool]:
@@ -233,6 +259,41 @@ async def bridge_number(
     return BridgeResult(trunk=trunk, number=number, trunk_created=created)
 
 
+def ensure_vapi_server_secret(db: Session, settings_row: TenantSettings) -> str:
+    """The secret Vapi presents on callbacks, generated on first need."""
+    current = decrypt_secret(settings_row.vapi_server_secret)
+    if current:
+        return current
+    generated = secrets.token_urlsafe(32)
+    settings_row.vapi_server_secret = encrypt_secret(generated)
+    db.flush()
+    return generated
+
+
+def signalling_addresses(carrier, trunk_host: str) -> list[str]:
+    """Every public address the carrier may send an inbound call from.
+
+    The trunk's own domain plus any signalling hosts the carrier documents.
+    An engine that matches an incoming call by its source address needs the
+    whole set: a carrier behind geographic DNS resolves its one domain to a
+    different server depending on who asks, and sends calls from any of them.
+    A host that does not resolve is skipped, not fatal — the others still
+    make the trunk reachable.
+    """
+    hosts = [trunk_host, *getattr(carrier, "signalling_hosts", ())]
+    addresses: list[str] = []
+    for host in hosts:
+        if not host:
+            continue
+        try:
+            resolved = public_ipv4_addresses(host)
+        except Exception as exc:  # noqa: BLE001 — one dead name must not block the rest
+            logger.warning("carrier_signalling_host_unresolved host=%s error=%s", host, exc)
+            continue
+        addresses.extend(address for address in resolved if address not in addresses)
+    return addresses
+
+
 async def enable_inbound(db: Session, *, number: PhoneNumber, engine: Provider = BRIDGE_ENGINE) -> None:
     """Let the AI answer calls *to* a bridged number.
 
@@ -269,10 +330,24 @@ async def enable_inbound(db: Session, *, number: PhoneNumber, engine: Provider =
     await voice.enable_inbound(
         trunk.voice_engine_credential_id,
         outbound_host=trunk.host,
-        inbound_ips=public_ipv4_addresses(trunk.host),
+        inbound_ips=signalling_addresses(carrier, trunk.host),
     )
     await voice.set_number_assistant(number.voice_engine_number_id, assistant_id)
-    await carrier.route_to_uri(number.phone_number, sip_host=app_settings.vapi_sip_host)
+    report_url = callback_url("/api/v1/webhooks/vapi/report")
+    if report_url and hasattr(voice, "set_number_server"):
+        # Without a public address there is nowhere to report to; the call is
+        # still answered, and the operator is already warned in Settings.
+        await voice.set_number_server(
+            number.voice_engine_number_id,
+            url=report_url,
+            secret=ensure_vapi_server_secret(db, settings_row),
+        )
+    await carrier.route_to_uri(
+        number.phone_number,
+        destination=voice.inbound_sip_destination(
+            trunk.voice_engine_credential_id, number.phone_number
+        ),
+    )
     logger.info(
         "inbound_enabled number=%s engine=%s assistant=%s", number.phone_number, engine.value, assistant_id
     )

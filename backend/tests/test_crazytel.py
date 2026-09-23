@@ -5,14 +5,15 @@ origination endpoint at all — so a Crazytel DID is inert until a voice engine
 has been taught to dial through its SIP trunk. Almost everything worth testing
 here is about that gap being closed, and about the two things the carrier
 demands that no other carrier in this platform does: an emergency-services
-registration before purchase, and a caller ID verified out of band before a
-trunk can exist.
+registration before purchase, and a verified caller ID before a trunk can
+exist — which a number bought on the account is, automatically.
 """
 from __future__ import annotations
 
 from typing import Any, Optional
 
 import pytest
+from sqlalchemy import select
 
 from app.core.errors import ProviderError, ValidationError
 from app.core.security import decrypt_secret, encrypt_secret
@@ -188,22 +189,33 @@ async def test_attestation_is_none_rather_than_invented():
 
 # ================================================================== trunks
 @pytest.mark.asyncio
-async def test_a_trunk_needs_a_verified_caller_id_and_says_where_to_verify_it():
-    """There is no API to submit a caller ID for verification, so the failure
-    has to name the portal rather than echo a validation error."""
-    carrier = FakeCarrier({("GET", "/v1/account/verified-cli/"): []})
+async def test_a_caller_id_the_carrier_declines_says_where_to_verify_it():
+    """Found live: the verified-caller-ID listing does not include DIDs bought
+    on the account, yet the carrier's own rule is that a purchased number is
+    verified. So the carrier decides, not a pre-check here — and when it does
+    decline, the failure names the portal rather than echoing the raw error,
+    because their API has no endpoint for verification."""
+    def declined(**_kwargs):
+        raise ProviderError(
+            "Crazytel rejected the request: Caller ID is not verified",
+            provider="Crazytel",
+            upstream='{"detail":"Caller ID is not verified"}',
+        )
+
+    carrier = FakeCarrier({("POST", "/v1/sip-trunks/"): declined})
 
     with pytest.raises(ValidationError, match="Crazytel portal"):
         await carrier.create_trunk(
-            caller_id_number="+61283193000", description="test", password="Abcdef123456"
+            caller_id_number="+61406511984", description="test", password="Abcdef123456"
         )
+    # No request was spent asking for the verified list first.
+    assert [path for _, path, _ in carrier.calls] == ["/v1/sip-trunks/"]
 
 
 @pytest.mark.asyncio
-async def test_a_verified_caller_id_creates_a_trunk():
+async def test_a_bought_number_creates_a_trunk_without_a_verified_list_check():
     carrier = FakeCarrier(
         {
-            ("GET", "/v1/account/verified-cli/"): [{"number": "+61283193000"}],
             ("POST", "/v1/sip-trunks/"): {
                 "id": "trunk-uuid",
                 "username": "CT123456",
@@ -279,10 +291,36 @@ class StubVoice:
         self.released.append(number_id)
         return True
 
+    # inbound wiring
+    def __getattr__(self, name):
+        raise AttributeError(name)
+
+    async def enable_inbound(self, credential_id, *, outbound_host, inbound_ips):
+        self.inbound = (credential_id, outbound_host, inbound_ips)
+
+    async def set_number_assistant(self, number_id, assistant_id):
+        self.assistant = (number_id, assistant_id)
+
+    async def set_number_server(self, number_id, *, url, secret):
+        self.server = (number_id, url, secret)
+
+    @staticmethod
+    def inbound_sip_destination(credential_id, phone_number):
+        from app.providers.base import SipDestination
+
+        return SipDestination(user=phone_number, host=f"{credential_id}.sip.vapi.ai", port=5060)
+
 
 class StubCarrier:
+    signalling_hosts = ()
+
     def __init__(self):
         self.created = 0
+        self.routed = []
+
+    async def route_to_uri(self, phone_number, *, destination):
+        self.routed.append((phone_number, destination))
+        return True
 
     async def create_trunk(self, *, caller_id_number, description, password):
         from app.providers.base import SipTrunk
@@ -447,3 +485,192 @@ async def test_a_rotation_replacement_is_registered_and_bridged(db, world, bridg
     assert seen["registration"] == REGISTRATION
     # And it can actually be dialled from.
     assert replacement.voice_engine_number_id is not None
+
+
+# ============================================== verified against the live API
+# On 2026-09-23 a real key was probed read-only. Two answers differed from what
+# the adapter assumed, and these tests pin the corrected behaviour.
+@pytest.mark.asyncio
+async def test_states_are_the_carriers_accepted_codes_not_a_sample_of_inventory():
+    """An unfiltered inventory search returns nothing live, and a filtered one
+    is capped at ten, so states cannot be discovered from inventory. They are
+    the carrier's published values for its ``state`` filter."""
+    from app.core.errors import ValidationError
+
+    carrier = FakeCarrier({})
+
+    assert await carrier.list_states("AU") == ["ACT", "NSW", "NT", "QLD", "SA", "VIC", "WA"]
+    assert await carrier.list_states("nz") == ["Nth Is", "Sth Is"]
+    assert carrier.calls == []  # no request is spent on this
+
+    with pytest.raises(ValidationError):
+        await carrier.list_states("US")
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_owns_no_numbers_lists_empty_rather_than_failing(monkeypatch):
+    """The carrier answers 404 "No phone numbers found matching the specified
+    criteria" for an account with no numbers yet (verified live). That is the
+    ordinary state of a new organisation, not a fault to show them."""
+    import httpx
+
+    from app.providers import crazytel as ct
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/v1/phone-numbers"):
+            return httpx.Response(
+                404, json={"detail": "No phone numbers found matching the specified criteria"}
+            )
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        ct.httpx, "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    carrier = ct.CrazytelProvider(ProviderCredentials(api_key="ct_test", tenant_owned=True))
+
+    assert await carrier.list_owned_numbers() == []
+    assert seen[0].headers["x-crazytel-api-key"] == "ct_test"
+
+    # A 404 anywhere else is still surfaced: only the listing treats it as empty.
+    with pytest.raises(ProviderError, match="Not Found"):
+        await carrier.balance()
+
+
+@pytest.mark.asyncio
+async def test_one_unreadable_number_does_not_empty_the_search(caplog):
+    """Live inventory contained 0914283169, valid in neither AU nor NZ. The
+    other nine must still be offered; the odd one is logged and left out."""
+    unreadable = {**AVAILABLE, "did_number": "0914283169", "state": None, "city": None}
+    carrier = FakeCarrier(
+        {("GET", "/v1/phone-numbers/available-numbers/"): [unreadable, AVAILABLE, unreadable]}
+    )
+
+    found = await carrier.search_numbers(NumberSearch(country="AU", state="NSW"))
+
+    assert [item.phone_number for item in found] == ["+61283193000"]
+    assert "crazytel_number_unreadable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_only_unreadable_numbers_says_so_not_nothing_found():
+    unreadable = {**AVAILABLE, "did_number": "0914283169"}
+    carrier = FakeCarrier({("GET", "/v1/phone-numbers/available-numbers/"): [unreadable]})
+
+    with pytest.raises(ProviderError, match="could not be read"):
+        await carrier.search_numbers(NumberSearch(country="AU", state="NSW"))
+
+
+def test_inbound_gateways_cover_every_host_the_carrier_signals_from(monkeypatch):
+    """Found live: calls to a connected number were answered "busy". Crazytel's
+    one SIP domain resolves to a single server from any given place, but calls
+    arrive from any of its regional proxies, and the engine matches an
+    inbound call by source address. So every documented signalling host is
+    resolved, deduplicated, and one that fails to resolve is skipped."""
+    from app.services import carriers as carrier_service
+
+    table = {
+        "sip.biz.crazytel.net.au": ["139.84.173.22"],
+        "sip.crazytel.net.au": ["139.84.173.22"],
+        "brisbane.sip.crazytel.net.au": ["203.57.50.122"],
+        "sydney.sip.crazytel.net.au": ["103.137.56.88"],
+        "melbourne.sip.crazytel.net.au": ["103.140.134.239"],
+    }
+
+    def resolve(host):
+        if host not in table:
+            raise OSError(f"{host} could not be resolved")
+        return table[host]
+
+    monkeypatch.setattr(carrier_service, "public_ipv4_addresses", resolve)
+    carrier = FakeCarrier({})
+
+    addresses = carrier_service.signalling_addresses(carrier, "sip.biz.crazytel.net.au")
+
+    assert addresses[0] == "139.84.173.22", "the trunk's own host comes first"
+    assert set(addresses) == {"139.84.173.22", "203.57.50.122", "103.137.56.88", "103.140.134.239"}
+    assert len(addresses) == 4, "duplicates removed, the unresolvable Perth host skipped"
+
+
+@pytest.mark.asyncio
+async def test_inbound_is_routed_to_the_trunk_specific_vapi_host_in_the_carriers_spelling():
+    """Found live, twice. Vapi identifies the trunk an inbound call belongs
+    to by the host it was sent to — ``<credential>.sip.vapi.ai`` — so the
+    bare regional host is dropped unseen. And Crazytel's ``uri`` route needs
+    ``user@host:port`` with no ``sip:`` prefix; it accepts the other spelling
+    and then cannot deliver the call."""
+    from app.providers.base import SipDestination
+    from app.providers.vapi import VapiProvider
+
+    destination = VapiProvider.inbound_sip_destination("0ba79cc6-cred", "+61370369710")
+    assert destination == SipDestination(user="+61370369710", host="0ba79cc6-cred.sip.vapi.ai", port=5060)
+
+    sent = {}
+    carrier = FakeCarrier({("PATCH", "/v1/phone-numbers"): lambda **kw: sent.update(kw) or {}})
+    await carrier.route_to_uri("+61370369710", destination=destination)
+    assert sent["json"] == {
+        "did_number": "61370369710",
+        "primary_route": "uri",
+        "primary_destination": "+61370369710@0ba79cc6-cred.sip.vapi.ai:5060",
+    }
+
+    with pytest.raises(ValidationError):
+        await carrier.route_to_uri("+61370369710", destination=SipDestination(user="", host="sip.vapi.ai"))
+
+
+@pytest.mark.asyncio
+async def test_enabling_inbound_tells_vapi_where_to_report_and_what_to_present(db, world, bridge, monkeypatch):
+    """Found live: the AI answered but this platform never heard about the
+    call, because nothing had given Vapi a callback address. Connecting a
+    number now hands Vapi the report address on the number itself, with a
+    secret generated here — nothing for the organisation to set in Vapi."""
+    from app.core.config import settings
+    from app.core.security import decrypt_secret
+
+    voice, carrier = bridge
+    monkeypatch.setattr(settings, "public_base_url", "https://api.example.com")
+    monkeypatch.setattr(carrier_service, "public_ipv4_addresses", lambda host: ["139.84.173.22"])
+    row = db.execute(select(TenantSettings).where(TenantSettings.tenant_id == world["tenant"].id)).scalar_one()
+    row.vapi_assistant_id = "asst-1"
+    number = world["number"]
+    await carrier_service.bridge_number(db, number=number)
+
+    await carrier_service.enable_inbound(db, number=number)
+
+    number_id, url, secret = voice.server
+    assert number_id == "vapi-number-1"
+    assert url == "https://api.example.com/api/v1/webhooks/vapi/report"
+    assert len(secret) >= 32
+    assert decrypt_secret(row.vapi_server_secret) == secret, "stored encrypted, so the webhook can check it"
+    assert voice.assistant == ("vapi-number-1", "asst-1")
+    from app.providers.base import SipDestination
+
+    assert carrier.routed == [
+        ("+61283193000", SipDestination(user="+61283193000", host="vapi-credential-1.sip.vapi.ai", port=5060))
+    ]
+
+    # Enabling again keeps the same secret: Vapi and the platform stay in step.
+    await carrier_service.enable_inbound(db, number=number)
+    assert voice.server[2] == secret
+
+
+@pytest.mark.asyncio
+async def test_enabling_inbound_without_a_public_address_still_routes_the_call(db, world, bridge, monkeypatch):
+    from app.core.config import settings
+
+    voice, carrier = bridge
+    monkeypatch.setattr(settings, "public_base_url", "")
+    monkeypatch.setattr(carrier_service, "public_ipv4_addresses", lambda host: ["139.84.173.22"])
+    row = db.execute(select(TenantSettings).where(TenantSettings.tenant_id == world["tenant"].id)).scalar_one()
+    row.vapi_assistant_id = "asst-1"
+    number = world["number"]
+    await carrier_service.bridge_number(db, number=number)
+
+    await carrier_service.enable_inbound(db, number=number)
+
+    assert not hasattr(voice, "server"), "nowhere to report to, so nothing is set"
+    assert carrier.routed, "the call is still answered by the AI"

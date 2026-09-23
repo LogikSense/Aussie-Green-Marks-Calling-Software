@@ -183,6 +183,22 @@ class CallSnapshot:
 
 # ------------------------------------------------------------------- numbers
 @dataclass(frozen=True)
+class SipDestination:
+    """Where a carrier should send a number's inbound calls.
+
+    Described in parts rather than as one string because carriers spell a
+    SIP destination differently: Crazytel wants ``user@host:port`` with no
+    scheme, others want a full ``sip:`` URI. The engine says what identifies
+    it; the carrier formats it.
+    """
+
+    user: str
+    host: str
+    port: int = 5060
+    transport: str = "udp"
+
+
+@dataclass(frozen=True)
 class NumberSearch:
     """What an operator is looking for in a number.
 
