@@ -366,7 +366,7 @@ async def hang_up(db: Session, *, call: Call) -> bool:
         if not sid:
             continue
         try:
-            await twilio.update_call(sid, twiml=VoiceResponse().hangup().to_xml())
+            await twilio.end_call(sid)
             ended_any = True
         except ProviderError as exc:
             logger.info("human_call_hangup_leg_failed call_id=%s reason=%s", call.id, exc.message)

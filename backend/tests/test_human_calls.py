@@ -71,6 +71,7 @@ class StubTwilio:
     def __init__(self):
         self.created: list[dict] = []
         self.updated: list[tuple[str, str]] = []
+        self.ended: list[str] = []
         self.fetched: dict[str, dict] = {}
         self.fail_create = False
         self._n = 0
@@ -87,6 +88,10 @@ class StubTwilio:
 
     async def update_call(self, sid, *, twiml):
         self.updated.append((sid, twiml))
+        return True
+
+    async def end_call(self, sid):
+        self.ended.append(sid)
         return True
 
     async def fetch_call(self, sid):
@@ -350,8 +355,10 @@ def test_ending_from_the_platform_hangs_up_both_legs(api, org, twilio):
 
     response = api.client.post(f"/api/v1/calls/{call_id}/cancel", headers=auth)
     assert response.status_code == 200, response.text
-    assert {sid for sid, _ in twilio.updated} == {"CA-1", "CA-2"}
-    assert all("<Hangup" in twiml for _, twiml in twilio.updated)
+    # Ended by status, not by replacing TwiML: the customer leg may still be
+    # ringing, and Twilio refuses TwiML on a leg that has not answered.
+    assert set(twilio.ended) == {"CA-1", "CA-2"}
+    assert twilio.updated == []
 
 
 def test_the_guards_of_an_ai_call_apply_to_a_human_one(api, org, twilio):

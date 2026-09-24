@@ -181,6 +181,16 @@ class TwilioProvider:
         await self._call(self._client.calls(call_sid).update, twiml=twiml)
         return True
 
+    async def end_call(self, call_sid: str) -> bool:
+        """End a leg whatever state it is in.
+
+        Replacing a call's TwiML only works once it is answered; a leg that
+        is still ringing is ended by setting its status (found live: "End"
+        during ringing was refused with error 21220).
+        """
+        await self._call(self._client.calls(call_sid).update, status="completed")
+        return True
+
     async def fetch_call(self, call_sid: str) -> dict:
         call = await self._call(self._client.calls(call_sid).fetch)
         return {
