@@ -116,6 +116,22 @@ def hash_opaque_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def sign_expiring(scope: str, expires_at: int) -> str:
+    """An HMAC over a resource name and an expiry, for links the browser
+    opens without a bearer header — an ``<audio>`` element cannot send one."""
+    key = settings.jwt_secret.get_secret_value().encode("utf-8")
+    return hmac.new(key, f"{scope}:{int(expires_at)}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_expiring(scope: str, expires_at: int, signature: str, *, now: Optional[int] = None) -> bool:
+    import time
+
+    current = int(now if now is not None else time.time())
+    if int(expires_at) < current:
+        return False
+    return hmac.compare_digest(sign_expiring(scope, expires_at), (signature or "").strip().lower())
+
+
 def constant_time_equals(left: str, right: str) -> bool:
     return hmac.compare_digest(left or "", right or "")
 

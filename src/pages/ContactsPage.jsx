@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Plus, Search, Trash2, Upload, Users } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, PhoneOutgoing, Plus, Search, Trash2, Upload, Users } from 'lucide-react';
 import { contacts as contactsApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
@@ -319,6 +319,18 @@ function EditContactDialog({ contact, onClose, onSaved }) {
         )
       }
     >
+      {contact.phone_e164 && (
+        <Button
+          as={Link}
+          to={`/dialer?to=${encodeURIComponent(contact.phone_e164)}&contact=${contact.id}`}
+          variant="outline"
+          size="sm"
+          className="mb-4"
+        >
+          <PhoneOutgoing className="h-4 w-4" aria-hidden /> Call {formatPhone(contact.phone_e164)} yourself
+        </Button>
+      )}
+
       <div className="mb-4 flex gap-1 border-b border-border" role="tablist">
         {CONTACT_TABS.map((item) => (
           <button

@@ -36,7 +36,6 @@ from sqlalchemy.orm import Session
 from app.core.errors import ProviderError
 from app.models.calling import Call
 from app.models.enums import CallOutcome, CallStatus
-from app.providers.registry import get_voice_provider
 from app.services import calls as call_service
 
 logger = logging.getLogger(__name__)
@@ -138,8 +137,7 @@ async def reconcile_call(db: Session, call: Call) -> str:
         return "abandoned"
 
     try:
-        provider = get_voice_provider(db, call.tenant_id, call.provider)
-        snapshot = await provider.fetch_call(call.provider_call_id)
+        snapshot = await call_service.fetch_provider_snapshot(db, call)
     except ProviderError as exc:
         # A provider being unreachable is not the call's fault; leave it alone
         # and try again next pass.

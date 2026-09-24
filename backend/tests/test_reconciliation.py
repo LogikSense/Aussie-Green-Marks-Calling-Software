@@ -142,7 +142,7 @@ def _go_quiet(db, call, seconds=None):
 
 def _use(monkeypatch, provider):
     monkeypatch.setattr(
-        reconciliation, "get_voice_provider", lambda db, tenant_id, prov: provider
+        "app.services.calls.get_voice_provider", lambda db, tenant_id, prov: provider
     )
 
 

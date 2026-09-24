@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Device } from '@twilio/voice-sdk';
 import {
-  PhoneForwarded,
+  Bot,
   Delete,
   Mic,
   MicOff,
   Pause,
   Phone,
+  PhoneForwarded,
+  PhoneIncoming,
   PhoneOff,
   Play,
-  Bot,
 } from 'lucide-react';
 import {
   calls as callsApi,
@@ -17,6 +19,7 @@ import {
   telephony as telephonyApi,
 } from '../api/endpoints';
 import { useMutation, useQuery } from '../hooks/useApi';
+import { useAuth } from '../auth/AuthProvider';
 import TransferDialog from '../components/calls/TransferDialog';
 import {
   Badge,
@@ -30,8 +33,7 @@ import {
   Select,
   Spinner,
 } from '../components/ui';
-import { formatDuration, formatPhone } from '../lib/format';
-import { cn } from '../lib/utils';
+import { USER_DEVICE_LABELS, formatDuration, formatPhone, labelFor } from '../lib/format';
 
 /**
  * The dialer.
@@ -39,21 +41,25 @@ import { cn } from '../lib/utils';
  * Two ways to place a call, and the difference is made explicit rather than
  * hidden behind a dropdown label:
  *
- *   - **Talk yourself** — a WebRTC call through the browser softphone.
+ *   - **Call myself** — the platform rings *your* device first (your phone,
+ *     your desk phone, or this browser), you accept, and the customer is then
+ *     rung from the business number. Both legs sit in a recorded bridge, so
+ *     hold, transfer and supervision work, and the call is in history.
  *   - **Send the AI agent** — the platform places the call and the agent speaks.
  *
- * What is gone from the previous softphone: the "VAPI Live Coach" panel, which
- * displayed a fixed sentiment of 0.88 and a fixed suggestion about solar tier
- * pricing on every call, including wrong numbers and dead air. Nothing here
- * invents a signal. Hold is now a carrier operation rather than a button that
- * only changed the colour of an icon.
+ * What used to be here: a browser-only call that the platform never recorded,
+ * never wrote to history, and could not hold or transfer, because it went
+ * straight from the browser to the carrier without a call record behind it.
  */
 
 const DIAL_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+const CALL_POLL_MS = 2000;
 
 export default function DialerPage() {
-  const [mode, setMode] = useState('agent');
-  const [destination, setDestination] = useState('');
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState(searchParams.get('to') ? 'me' : 'agent');
+  const [destination, setDestination] = useState(searchParams.get('to') || '');
+  const contactId = searchParams.get('contact') ? Number(searchParams.get('contact')) : null;
 
   const callerIds = useQuery(({ signal }) => telephonyApi.callerIds({ signal }));
 
@@ -77,7 +83,7 @@ export default function DialerPage() {
               variant={mode === 'me' ? 'primary' : 'outline'}
               onClick={() => setMode('me')}
             >
-              <Phone className="h-4 w-4" aria-hidden /> Talk myself
+              <Phone className="h-4 w-4" aria-hidden /> Call myself
             </Button>
           </div>
 
@@ -87,8 +93,9 @@ export default function DialerPage() {
         {mode === 'agent' ? (
           <AgentCallPanel destination={destination} onPlaced={() => setDestination('')} />
         ) : (
-          <SoftphonePanel
+          <HumanCallPanel
             destination={destination}
+            contactId={contactId}
             callerIds={callerIds.data || []}
             callerIdsError={callerIds.error}
           />
@@ -204,158 +211,130 @@ function AgentCallPanel({ destination, onPlaced }) {
   );
 }
 
-// ============================================================= softphone
-const DEVICE_STATES = {
-  offline: { label: 'Offline', tone: 'neutral' },
-  connecting: { label: 'Connecting', tone: 'caution' },
-  ready: { label: 'Ready', tone: 'positive' },
-  error: { label: 'Unavailable', tone: 'critical' },
+// ============================================================= human call
+// The platform's terminal call statuses (CallStatus.is_terminal on the server).
+const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
+
+/** How each device is described at the top of the panel. */
+const DEVICE_SENTENCE = {
+  browser: 'This browser rings',
+  phone: 'Your phone rings',
+  sip: 'Your desk phone rings',
 };
 
-function SoftphonePanel({ destination, callerIds, callerIdsError }) {
-  const [deviceState, setDeviceState] = useState('offline');
-  const [tokenError, setTokenError] = useState(null);
-  const [callState, setCallState] = useState('idle');
-  const [callerId, setCallerId] = useState('');
-  const [isMuted, setIsMuted] = useState(false);
-  const [isOnHold, setIsOnHold] = useState(false);
-  const [seconds, setSeconds] = useState(0);
+/** What the person sees while the platform works through the two legs. */
+function describeProgress(call, device) {
+  if (!call) return null;
+  if (TERMINAL.has(call.status)) return call.outcome_label || 'The call has ended.';
+  if (call.status === 'in_progress') return 'Connected. You are talking to the customer.';
+  if (call.provider_call_id) return 'The customer is being rung from your business number…';
+  if (device === 'browser') return 'Accept the call in this browser to be connected.';
+  return `${DEVICE_SENTENCE[device] || DEVICE_SENTENCE.phone}. Answer and press 1 to be connected.`;
+}
+
+function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
+  const { user } = useAuth();
+  const device = user?.device || 'browser';
+  const [callerIdNumberId, setCallerIdNumberId] = useState('');
   const [activeCallId, setActiveCallId] = useState(null);
+  const [isOnHold, setIsOnHold] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
-
-  const deviceRef = useRef(null);
-  const connectionRef = useRef(null);
+  const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
-    if (!callerId && callerIds.length) setCallerId(callerIds[0].phone_number);
-  }, [callerIds, callerId]);
+    if (!callerIdNumberId && callerIds.length) setCallerIdNumberId(String(callerIds[0].id));
+  }, [callerIds, callerIdNumberId]);
 
-  // One device for the lifetime of this panel. The previous implementation
-  // re-created it whenever the user object or a callback identity changed, and
-  // its cleanup closed over a stale device — so devices leaked and re-registered.
-  useEffect(() => {
-    let cancelled = false;
-    let device = null;
-
-    (async () => {
-      setDeviceState('connecting');
-      try {
-        const { token } = await telephonyApi.token();
-        if (cancelled) return;
-
-        device = new Device(token, {
-          codecPreferences: ['opus', 'pcmu'],
-          enableRingingState: true,
-        });
-
-        device.on('registered', () => !cancelled && setDeviceState('ready'));
-        device.on('error', (error) => {
-          if (cancelled) return;
-          setDeviceState('error');
-          setTokenError({ message: error?.message || 'The softphone reported an error.' });
-        });
-        device.on('tokenWillExpire', async () => {
-          // Refresh before it lapses, or an in-progress call drops.
-          try {
-            const refreshed = await telephonyApi.token();
-            device.updateToken(refreshed.token);
-          } catch {
-            setDeviceState('error');
-          }
-        });
-
-        await device.register();
-        deviceRef.current = device;
-      } catch (error) {
-        if (!cancelled) {
-          setDeviceState('error');
-          setTokenError(error);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      device?.destroy();
-      deviceRef.current = null;
-    };
-  }, []);
+  // The call's state comes from the platform, which learns it from the carrier
+  // leg by leg; nothing here is guessed from the browser's point of view.
+  const call = useQuery(({ signal }) => callsApi.get(activeCallId, { signal }), {
+    deps: [activeCallId],
+    enabled: Boolean(activeCallId),
+    pollMs: CALL_POLL_MS,
+  });
+  const current = call.data;
+  const ended = Boolean(current && TERMINAL.has(current.status));
+  const connected = current?.status === 'in_progress';
 
   useEffect(() => {
-    if (callState !== 'active') {
+    if (!connected) {
       setSeconds(0);
       return undefined;
     }
     const timer = setInterval(() => setSeconds((value) => value + 1), 1000);
     return () => clearInterval(timer);
-  }, [callState]);
+  }, [connected]);
 
-  const endCall = useCallback(() => {
-    connectionRef.current?.disconnect();
-    connectionRef.current = null;
-    setCallState('idle');
-    setIsMuted(false);
-    setIsOnHold(false);
-    setActiveCallId(null);
-  }, []);
-
-  const startCall = useCallback(async () => {
-    if (!deviceRef.current || !destination.trim() || !callerId) return;
-    setCallState('connecting');
-    try {
-      const connection = await deviceRef.current.connect({
-        params: { To: destination.trim(), CallerId: callerId },
-      });
-      connectionRef.current = connection;
-
-      connection.on('accept', () => setCallState('active'));
-      connection.on('disconnect', endCall);
-      connection.on('cancel', endCall);
-      connection.on('error', (error) => {
-        setTokenError({ message: error?.message || 'The call failed.' });
-        endCall();
-      });
-    } catch (error) {
-      setTokenError(error);
-      setCallState('idle');
-    }
-  }, [destination, callerId, endCall]);
-
-  // Hold is a carrier operation on the conference participant, so the person
-  // on the other end actually hears hold music.
+  const start = useMutation(
+    () =>
+      callsApi.human({
+        phone: contactId ? undefined : destination.trim(),
+        contact_id: contactId || undefined,
+        caller_id_number_id: callerIdNumberId ? Number(callerIdNumberId) : undefined,
+      }),
+    {
+      onSuccess: (placed) => {
+        setIsOnHold(false);
+        setActiveCallId(placed.id);
+      },
+    },
+  );
   const hold = useMutation((next) => supervisionApi.setHold(activeCallId, next), {
     onSuccess: (_result, next) => setIsOnHold(next),
   });
+  const end = useMutation(() => callsApi.cancel(activeCallId), { onSuccess: () => call.refetch() });
 
-  const state = DEVICE_STATES[deviceState];
+  const reset = () => {
+    setActiveCallId(null);
+    setIsOnHold(false);
+  };
+
+  const deviceLabel = labelFor(USER_DEVICE_LABELS, device);
+  const deviceReady =
+    device === 'browser' || (device === 'phone' && user?.phone_e164) || (device === 'sip' && user?.sip_uri);
 
   return (
     <Card>
       <CardHeader
-        title="Talk yourself"
-        description="A call through your browser. You speak to the person directly."
-        actions={<Badge tone={state.tone}>{state.label}</Badge>}
+        title="Call myself"
+        description={`${DEVICE_SENTENCE[device] || DEVICE_SENTENCE.phone} first; accept, and the customer is rung from your business number. Recorded, in history, and supervisors can join.`}
+        actions={
+          device === 'browser' ? (
+            <BrowserSoftphone active={Boolean(activeCallId) && !ended} />
+          ) : (
+            <Badge tone={deviceReady ? 'positive' : 'caution'}>{deviceLabel}</Badge>
+          )
+        }
       />
 
       <div className="space-y-4 p-6">
-        <ErrorState error={tokenError || callerIdsError} />
+        <ErrorState error={start.error || callerIdsError || call.error || end.error} />
 
-        {deviceState === 'connecting' && <Spinner label="Starting the softphone" />}
+        {!deviceReady && (
+          <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
+            Your device is not set up yet. Add your number under{' '}
+            <Link to="/settings" className="font-medium underline">
+              Settings → My device
+            </Link>
+            .
+          </p>
+        )}
 
         {callerIds.length === 0 ? (
           <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-            You have no caller ID. Ask an administrator to assign you a number under Phone
-            numbers before making calls.
+            You have no number to call from. Ask an administrator to assign you a Twilio number
+            under Phone numbers.
           </p>
         ) : (
-          <Field label="Call from">
+          <Field label="The customer will see" hint="Your own number first, then shared ones.">
             <Select
-              value={callerId}
-              disabled={callState !== 'idle'}
-              onChange={(event) => setCallerId(event.target.value)}
+              value={callerIdNumberId}
+              disabled={Boolean(activeCallId) && !ended}
+              onChange={(event) => setCallerIdNumberId(event.target.value)}
+              aria-label="Call from"
             >
               {callerIds.map((number) => (
-                <option key={number.id} value={number.phone_number}>
+                <option key={number.id} value={String(number.id)}>
                   {formatPhone(number.phone_number)}
                   {number.assigned_to_user_id ? ' (yours)' : ' (shared)'}
                 </option>
@@ -364,52 +343,46 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
           </Field>
         )}
 
-        {callState === 'idle' ? (
-          <Button
-            className="w-full"
-            disabled={deviceState !== 'ready' || !destination.trim() || !callerId}
-            onClick={startCall}
-          >
-            <Phone className="h-4 w-4" aria-hidden />
-            Call {destination ? formatPhone(destination) : ''}
-          </Button>
+        {!activeCallId || ended ? (
+          <>
+            {ended && (
+              <div className="rounded-xl bg-muted p-3 text-sm">
+                <p className="font-medium">{formatPhone(current.to_number)}</p>
+                <p className="text-muted-foreground">{describeProgress(current, device)}</p>
+              </div>
+            )}
+            <Button
+              className="w-full"
+              isPending={start.isPending}
+              disabled={!deviceReady || !callerIds.length || (!destination.trim() && !contactId)}
+              onClick={() => {
+                reset();
+                start.mutate().catch(() => {});
+              }}
+            >
+              <Phone className="h-4 w-4" aria-hidden />
+              Call {destination ? formatPhone(destination) : ''} from {deviceLabel.toLowerCase()}
+            </Button>
+          </>
         ) : (
           <div className="space-y-4">
             <div className="rounded-2xl bg-muted p-5 text-center">
-              <p className="text-lg font-semibold tabular-nums">{formatPhone(destination)}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {callState === 'connecting' ? 'Connecting…' : formatDuration(seconds)}
+              <p className="text-lg font-semibold tabular-nums">
+                {formatPhone(current?.to_number || destination)}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground" aria-live="polite">
+                {connected ? formatDuration(seconds) : describeProgress(current, device) || 'Starting…'}
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Button
-                variant={isMuted ? 'primary' : 'outline'}
-                onClick={() => {
-                  const next = !isMuted;
-                  connectionRef.current?.mute(next);
-                  setIsMuted(next);
-                }}
-              >
-                {isMuted ? (
-                  <MicOff className="h-4 w-4" aria-hidden />
-                ) : (
-                  <Mic className="h-4 w-4" aria-hidden />
-                )}
-                {isMuted ? 'Unmute' : 'Mute'}
-              </Button>
-
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <Button
                 variant={isOnHold ? 'primary' : 'outline'}
                 isPending={hold.isPending}
-                // Only offered once the call is known to the platform; a hold
-                // needs a carrier-side call to act on.
-                disabled={!activeCallId}
-                title={
-                  activeCallId
-                    ? undefined
-                    : 'Hold becomes available once the call is connected.'
-                }
+                // Hold acts on the customer's leg at the carrier, so it exists
+                // only once the customer is connected.
+                disabled={!connected}
+                title={connected ? undefined : 'Hold becomes available once the customer is connected.'}
                 onClick={() => hold.mutate(!isOnHold).catch(() => {})}
               >
                 {isOnHold ? (
@@ -422,16 +395,15 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
 
               <Button
                 variant="outline"
-                // Like hold, a transfer acts on the carrier-side call.
-                disabled={!activeCallId}
-                title={activeCallId ? undefined : 'Transfer becomes available once the call is connected.'}
+                disabled={!connected}
+                title={connected ? undefined : 'Transfer becomes available once the customer is connected.'}
                 onClick={() => setTransferOpen(true)}
               >
                 <PhoneForwarded className="h-4 w-4" aria-hidden />
                 Transfer
               </Button>
 
-              <Button variant="danger" onClick={endCall}>
+              <Button variant="danger" isPending={end.isPending} onClick={() => end.mutate().catch(() => {})}>
                 <PhoneOff className="h-4 w-4" aria-hidden /> End
               </Button>
             </div>
@@ -444,11 +416,127 @@ function SoftphonePanel({ destination, callerIds, callerIdsError }) {
           open={transferOpen}
           onClose={() => setTransferOpen(false)}
           callId={activeCallId}
-          // The agent's leg is dropped by the carrier when the transfer
-          // completes; the disconnect handler already ends the local call.
-          onTransferred={() => {}}
+          onTransferred={() => call.refetch()}
         />
       </div>
     </Card>
+  );
+}
+
+// ============================================================= softphone
+const DEVICE_STATES = {
+  offline: { label: 'Offline', tone: 'neutral' },
+  connecting: { label: 'Connecting', tone: 'caution' },
+  ready: { label: 'Ready', tone: 'positive' },
+  ringing: { label: 'Incoming', tone: 'info' },
+  'on-call': { label: 'On a call', tone: 'positive' },
+  error: { label: 'Unavailable', tone: 'critical' },
+};
+
+/**
+ * The browser as a device.
+ *
+ * It only *answers*: the platform rings it as a leg of a human call, exactly
+ * as it would ring a mobile. Nothing is dialled from the browser itself any
+ * more — that path had no call record behind it.
+ */
+function BrowserSoftphone({ active }) {
+  const [deviceState, setDeviceState] = useState('offline');
+  const [error, setError] = useState(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const deviceRef = useRef(null);
+  const connectionRef = useRef(null);
+
+  const clearConnection = useCallback(() => {
+    connectionRef.current = null;
+    setIsMuted(false);
+    setDeviceState((state) => (state === 'error' ? state : 'ready'));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let device = null;
+
+    (async () => {
+      setDeviceState('connecting');
+      try {
+        const { token } = await telephonyApi.token();
+        if (cancelled) return;
+
+        device = new Device(token, { codecPreferences: ['opus', 'pcmu'], enableRingingState: true });
+        device.on('registered', () => !cancelled && setDeviceState('ready'));
+        device.on('error', (fault) => {
+          if (cancelled) return;
+          setDeviceState('error');
+          setError({ message: fault?.message || 'The softphone reported an error.' });
+        });
+        device.on('tokenWillExpire', async () => {
+          try {
+            const refreshed = await telephonyApi.token();
+            device.updateToken(refreshed.token);
+          } catch {
+            setDeviceState('error');
+          }
+        });
+        // The platform ringing this browser as the agent's leg of a call.
+        device.on('incoming', (connection) => {
+          if (cancelled) return;
+          connectionRef.current = connection;
+          setDeviceState('ringing');
+          connection.on('accept', () => setDeviceState('on-call'));
+          connection.on('disconnect', clearConnection);
+          connection.on('cancel', clearConnection);
+          connection.on('reject', clearConnection);
+        });
+
+        await device.register();
+        deviceRef.current = device;
+      } catch (fault) {
+        if (!cancelled) {
+          setDeviceState('error');
+          setError(fault);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      device?.destroy();
+      deviceRef.current = null;
+    };
+  }, [clearConnection]);
+
+  const state = DEVICE_STATES[deviceState];
+
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {error && <span className="text-xs text-destructive">{error.message}</span>}
+      {deviceState === 'connecting' && <Spinner label="Starting the softphone" className="py-0" />}
+      {deviceState === 'ringing' && (
+        <>
+          <Button size="sm" onClick={() => connectionRef.current?.accept()}>
+            <PhoneIncoming className="h-4 w-4" aria-hidden /> Accept
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => connectionRef.current?.reject()}>
+            Decline
+          </Button>
+        </>
+      )}
+      {deviceState === 'on-call' && (
+        <Button
+          size="sm"
+          variant={isMuted ? 'primary' : 'outline'}
+          onClick={() => {
+            const next = !isMuted;
+            connectionRef.current?.mute(next);
+            setIsMuted(next);
+          }}
+        >
+          {isMuted ? <MicOff className="h-4 w-4" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
+          {isMuted ? 'Unmute' : 'Mute'}
+        </Button>
+      )}
+      <Badge tone={active && deviceState === 'ready' ? 'caution' : state.tone}>{state.label}</Badge>
+    </div>
   );
 }

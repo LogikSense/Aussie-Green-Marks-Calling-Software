@@ -24,6 +24,7 @@ from app.models.enums import (
     AutomationAction,
     AutomationRunOutcome,
     Role,
+    UserDevice,
     TenantStatus,
     WebhookDeliveryStatus,
     WebhookEvent,
@@ -72,6 +73,19 @@ class User(TimestampMixin, Base):
     role: Mapped[Role] = role_column()
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+
+    # How this person is reached for a human call: the browser softphone,
+    # their own phone, or a desk phone / PBX extension. The customer never
+    # sees the phone number or the SIP address; both are the platform's
+    # business only, which is why they live here and not on a public profile.
+    device: Mapped[UserDevice] = mapped_column(
+        enum_column(UserDevice, length=16),
+        default=UserDevice.BROWSER,
+        server_default=UserDevice.BROWSER.value,
+        nullable=False,
+    )
+    phone_e164: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    sip_uri: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     tenant: Mapped[Tenant] = relationship(back_populates="users")
 

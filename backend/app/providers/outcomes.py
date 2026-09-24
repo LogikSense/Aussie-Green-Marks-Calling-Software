@@ -48,6 +48,13 @@ BLOCKED = _c(CallOutcome.CARRIER_BLOCKED, CallStatus.FAILED, "A carrier blocked 
 PROVIDER_FAULT = _c(CallOutcome.PROVIDER_ERROR, CallStatus.FAILED, "The call failed because of a provider error.", True)
 CANCELLED = _c(CallOutcome.CANCELLED, CallStatus.CANCELLED, "The call was cancelled before it completed.", True)
 UNCLASSIFIED = _c(CallOutcome.UNKNOWN, CallStatus.COMPLETED, "The call ended.", True)
+#: A human call that never reached the customer because the staff member's
+#: own device did not pick up, declined, or could not be reached. Cancelled,
+#: not "no answer": nobody dialled the customer, so it is not evidence about
+#: the caller ID or the contact, and it is not billed.
+AGENT_NO_ANSWER = _c(CallOutcome.CANCELLED, CallStatus.CANCELLED, "Your device did not answer, so the customer was not called.", True)
+AGENT_DECLINED = _c(CallOutcome.CANCELLED, CallStatus.CANCELLED, "You declined the call, so the customer was not called.", True)
+AGENT_UNREACHABLE = _c(CallOutcome.CANCELLED, CallStatus.CANCELLED, "Your device could not be reached, so the customer was not called.", True)
 
 #: Exact provider reason codes. Checked before the pattern table.
 _EXACT: dict[str, Classification] = {
@@ -70,6 +77,11 @@ _EXACT: dict[str, Classification] = {
     "worker-shutdown": PROVIDER_FAULT,
     "db-error": PROVIDER_FAULT,
     "unknown-error": PROVIDER_FAULT,
+    # --- The platform's own reasons for a human call's agent leg ------------
+    "agent-no-answer": AGENT_NO_ANSWER,
+    "agent-declined": AGENT_DECLINED,
+    "agent-busy": AGENT_UNREACHABLE,
+    "agent-failed": AGENT_UNREACHABLE,
     # --- Twilio / SignalWire compatibility call status --------------------
     "completed": CONNECTED,
     "answered": ANSWERED,

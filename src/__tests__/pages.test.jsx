@@ -18,11 +18,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 vi.mock('../api/endpoints', () => ({
-  auth: { me: vi.fn(), listUsers: vi.fn() },
+  auth: { me: vi.fn(), updateMe: vi.fn(), listUsers: vi.fn() },
   contacts: { list: vi.fn(), get: vi.fn(), create: vi.fn(), import: vi.fn(), remove: vi.fn() },
   suppressions: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
   campaigns: { list: vi.fn(), get: vi.fn(), listLeads: vi.fn(), create: vi.fn() },
-  calls: { list: vi.fn(), get: vi.fn(), sync: vi.fn(), cancel: vi.fn(), dial: vi.fn() },
+  calls: { list: vi.fn(), get: vi.fn(), sync: vi.fn(), cancel: vi.fn(), dial: vi.fn(), human: vi.fn() },
   numbers: { list: vi.fn(), providers: vi.fn(), available: vi.fn(), capabilities: vi.fn(), setInbound: vi.fn(), assign: vi.fn() },
   carriers: { registration: vi.fn(), states: vi.fn(), addAddress: vi.fn(), addOwner: vi.fn(), select: vi.fn(), balance: vi.fn() },
   automations: { events: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), runs: vi.fn() },
@@ -33,7 +33,7 @@ vi.mock('../api/endpoints', () => ({
   supervision: { liveCalls: vi.fn(), sessions: vi.fn(), start: vi.fn(), blindTransfer: vi.fn(), warmTransfer: vi.fn(), completeWarmTransfer: vi.fn() },
   inbox: { conversations: vi.fn(), messages: vi.fn(), send: vi.fn() },
   voices: { list: vi.fn(), models: vi.fn() },
-  telephony: { token: vi.fn(), callerIds: vi.fn() },
+  telephony: { token: vi.fn(), callerIds: vi.fn(), testDevice: vi.fn() },
   health: { readiness: vi.fn() },
 }));
 
@@ -478,5 +478,46 @@ describe('shared inbox settings', () => {
 
     expect(await screen.findByLabelText(/Webhook address/i)).toHaveValue('');
     expect(screen.getByText(/Available once an administrator sets/i)).toBeInTheDocument();
+  });
+});
+
+
+// ============================================================ my device
+describe('my device', () => {
+  const settings = {
+    voice_ai_provider: 'signalwire', ai_agent_prompt: '', vapi_assistant_id: '', vapi_phone_number_id: '',
+    crm_endpoint: '', webhook_url: '', chatwoot_url: '', chatwoot_account_id: '', auto_rotation_enabled: true,
+    min_health_threshold: 40, voice_settings: null, vapi_api_key_masked: '', crm_api_key_masked: '',
+    chatwoot_access_token_masked: '', elevenlabs_api_key_masked: '', available_voice_providers: ['signalwire'],
+    available_number_providers: [], webhooks_reachable: true, voice_catalogue_available: false,
+  };
+
+  it('saves how I am reached and can ring me to prove it', async () => {
+    endpoints.settings.get.mockResolvedValue(settings);
+    endpoints.settings.engines.mockResolvedValue([]);
+    endpoints.auth.updateMe.mockResolvedValue({ id: 1, device: 'phone', phone_e164: '+61411222333' });
+    endpoints.telephony.testDevice.mockResolvedValue({ message: 'Ringing +61411222333. Answer it to hear the confirmation.' });
+
+    renderPage(<SettingsPage />);
+
+    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on/i), 'phone');
+    await userEvent.type(screen.getByLabelText(/My phone number/i), '0411 222 333');
+    await userEvent.click(screen.getByRole('button', { name: /Save my device/i }));
+
+    await waitFor(() => expect(endpoints.auth.updateMe).toHaveBeenCalled());
+    expect(endpoints.auth.updateMe.mock.calls[0][0]).toEqual({ device: 'phone', phone: '0411 222 333', sip_uri: '' });
+
+    await userEvent.click(screen.getByRole('button', { name: /Ring me now/i }));
+    expect(await screen.findByText(/Answer it to hear the confirmation/i)).toBeInTheDocument();
+  });
+
+  it('will not save a phone device without a number', async () => {
+    endpoints.settings.get.mockResolvedValue(settings);
+    endpoints.settings.engines.mockResolvedValue([]);
+
+    renderPage(<SettingsPage />);
+
+    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on/i), 'phone');
+    expect(screen.getByRole('button', { name: /Save my device/i })).toBeDisabled();
   });
 });

@@ -607,12 +607,11 @@ def test_webhooks_reject_unsigned_requests(client):
             assert response.json() == {"received": True}
 
 
-def test_the_outbound_voice_webhook_refuses_an_unsigned_request(client):
-    response = client.post(
-        "/api/v1/webhooks/voice/outbound",
-        data={"To": "+61406511984", "CallerId": "+61345178340"},
-    )
-    assert response.status_code == 401
+def test_the_human_call_webhooks_refuse_an_unsigned_request(client):
+    """Publicly reachable and able to bridge a customer: signed, or nothing."""
+    for leaf in ("accept", "agent-status", "recording"):
+        response = client.post(f"/api/v1/webhooks/voice/human/1/{leaf}", data={"Digits": "1"})
+        assert response.status_code == 401, leaf
 
 
 # ============================================================ health

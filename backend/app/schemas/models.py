@@ -27,6 +27,7 @@ from app.models.enums import (
     AutomationAction,
     AutomationRunOutcome,
     CallDirection,
+    CallKind,
     CallOutcome,
     CallStatus,
     CampaignStatus,
@@ -41,6 +42,7 @@ from app.models.enums import (
     SuppressionReason,
     TransactionStatus,
     TransactionType,
+    UserDevice,
     WebhookDeliveryStatus,
     WebhookEvent,
 )
@@ -144,6 +146,26 @@ class UserOut(Schema):
     is_active: bool
     last_login_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
+    #: How this person is reached for a human call. Their own phone number and
+    #: SIP address are returned only to themselves (see ``/auth/me``); a
+    #: colleague listing sees the device kind alone.
+    device: UserDevice = UserDevice.BROWSER
+
+
+class MeOut(UserOut):
+    phone_e164: Optional[str] = None
+    sip_uri: Optional[str] = None
+
+
+class ProfileUpdate(Schema):
+    """What a person may change about themselves: their name and their device."""
+
+    full_name: Optional[Annotated[str, Field(max_length=255)]] = None
+    device: Optional[UserDevice] = None
+    #: Their own phone, in any spelling; parsed against ``phone_country``.
+    phone: Optional[Annotated[str, Field(max_length=64)]] = None
+    phone_country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    sip_uri: Optional[Annotated[str, Field(max_length=255)]] = None
 
 
 class TenantOut(Schema):
@@ -627,6 +649,8 @@ class CallOut(Schema):
     provider: Provider
     provider_call_id: Optional[str]
     direction: CallDirection
+    #: Whether the AI or a person spoke for the organisation.
+    kind: CallKind = CallKind.AI
     campaign_id: Optional[int]
     contact_id: Optional[int] = Field(alias="customer_id")
     from_number: Optional[str]
@@ -649,6 +673,22 @@ class CallDetailOut(CallOut):
     recording_url: Optional[str] = None
     transcript: Optional[str] = None
     summary: Optional[str] = None
+
+
+class HumanCallRequest(Schema):
+    """A call the signed-in person makes themselves, from their device."""
+
+    phone: Optional[Annotated[str, Field(max_length=64)]] = None
+    country: Optional[Annotated[str, Field(min_length=2, max_length=2)]] = None
+    contact_id: Optional[int] = None
+    #: A specific number to call from; otherwise the platform chooses.
+    caller_id_number_id: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _someone_to_call(self) -> "HumanCallRequest":
+        if not (self.phone or "").strip() and self.contact_id is None:
+            raise ValueError("Give a phone number or choose a contact.")
+        return self
 
 
 class ManualCallRequest(Schema):

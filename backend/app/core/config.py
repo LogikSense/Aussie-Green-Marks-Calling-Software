@@ -141,6 +141,9 @@ class Settings(BaseSettings):
     # buys a number — a misconfigured threshold must not be able to spend an
     # organisation's carrier balance overnight.
     rotation_interval_seconds: int = 900
+    #: How long a staff member's device rings for a human call before the
+    #: platform gives up and tells the caller (inbound) or the agent (outbound).
+    human_call_ring_timeout_seconds: int = 25
     rotation_max_per_tenant_per_day: int = 2
 
     # Outbound webhook delivery. Attempts are spaced by exponential backoff
