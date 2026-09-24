@@ -1070,8 +1070,8 @@ function MyDeviceCard() {
   return (
     <Card>
       <CardHeader
-        title="How to reach me"
-        description="Your personal mobile or desk phone, so the platform can ring you when you make a call yourself or when a number set to ring you is called. This is not a business number and customers never see it: the number they see is a purchased number, chosen on the Dialer."
+        title="Talk through my mobile or desk phone (optional)"
+        description="By default you talk through this browser and nothing needs setting up. If you would rather be on your own mobile or desk phone, save it here and the platform rings it to put you on the line. It is never shown to customers: they are always rung from a purchased business number."
         actions={
           <Button
             size="sm"

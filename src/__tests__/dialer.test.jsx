@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../api/endpoints', () => ({
   calls: { get: vi.fn(), cancel: vi.fn(), dial: vi.fn(), human: vi.fn() },
+  contacts: { list: vi.fn() },
   supervision: { setHold: vi.fn(), blindTransfer: vi.fn(), warmTransfer: vi.fn(), completeWarmTransfer: vi.fn() },
   telephony: { token: vi.fn(), callerIds: vi.fn(), testDevice: vi.fn() },
   auth: { listUsers: vi.fn() },
@@ -29,7 +30,7 @@ vi.mock('../auth/AuthProvider', async () => {
   return { ...actual, useAuth: () => ({ hasRole: () => true, user: currentUser, refreshUser: vi.fn() }) };
 });
 
-import { calls as callsApi, supervision as supervisionApi, telephony as telephonyApi } from '../api/endpoints';
+import { calls as callsApi, contacts as contactsApi, supervision as supervisionApi, telephony as telephonyApi } from '../api/endpoints';
 import DialerPage from '../pages/DialerPage';
 
 const NUMBERS = [
@@ -128,13 +129,37 @@ describe('calling yourself', () => {
     await waitFor(() => expect(callsApi.cancel).toHaveBeenCalledWith(77));
   });
 
-  it('says the device is not set up instead of failing at the carrier', async () => {
+  it('falls back to the browser when the saved mobile has no number, and says so in the option', async () => {
     currentUser = { id: 1, device: 'phone', phone_e164: null };
     renderDialer('/dialer?to=%2B61406511984');
 
-    expect(await screen.findByText(/That device has no number saved yet/i)).toBeInTheDocument();
+    const talkThrough = await screen.findByLabelText(/Talk through/i);
+    expect(talkThrough).toHaveValue('browser');
+    expect(within(talkThrough).getByRole('option', { name: /My mobile — set up in Settings/ })).toBeDisabled();
     await screen.findByLabelText(/Call from/i);
-    expect(screen.getByRole('button', { name: /^Call .* from my phone/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Call .* from this browser/i })).toBeEnabled();
+  });
+
+  it('calls a contact picked from the CRM, recorded against them', async () => {
+    contactsApi.list.mockResolvedValue({
+      items: [{ id: 5, first_name: 'Priya', last_name: 'Nair', phone_e164: '+61406511984' }],
+      total: 1, limit: 8, offset: 0,
+    });
+    callsApi.human.mockResolvedValue(call());
+    callsApi.get.mockResolvedValue(call());
+
+    renderDialer();
+    await userEvent.click(screen.getByRole('button', { name: /Call myself/i }));
+    await userEvent.type(screen.getByLabelText(/Search contacts/i), 'Pri');
+    await userEvent.click(await screen.findByRole('button', { name: /Priya Nair/ }));
+
+    expect(screen.getByLabelText(/Number to call/i)).toHaveValue('+61406511984');
+    expect(screen.getByText(/Calling/)).toHaveTextContent('Priya Nair');
+
+    await screen.findByLabelText(/Call from/i);
+    await userEvent.click(screen.getByRole('button', { name: /^Call .* from my phone/i }));
+    await waitFor(() => expect(callsApi.human).toHaveBeenCalled());
+    expect(callsApi.human.mock.calls[0][0]).toMatchObject({ contact_id: 5, phone: undefined });
   });
 
   it('as a browser device, registers the softphone to answer rather than to dial', async () => {
@@ -152,16 +177,16 @@ describe('calling yourself', () => {
 
 
 describe('choosing where to be rung', () => {
-  it('lets me pick this browser on the Dialer when my phone is not saved', async () => {
-    currentUser = { id: 1, device: 'phone', phone_e164: null };
+  it('sends the chosen handset with the call', async () => {
+    currentUser = { id: 1, device: 'phone', phone_e164: '+61411222333' };
     callsApi.human.mockResolvedValue(call());
     callsApi.get.mockResolvedValue(call());
 
     renderDialer('/dialer?to=%2B61406511984');
-    const ringMe = await screen.findByLabelText(/Ring me on/i);
-    expect(within(ringMe).getByRole('option', { name: /My phone \(add it in Settings\)/ })).toBeDisabled();
+    const talkThrough = await screen.findByLabelText(/Talk through/i);
+    expect(talkThrough).toHaveValue('phone');
 
-    await userEvent.selectOptions(ringMe, 'browser');
+    await userEvent.selectOptions(talkThrough, 'browser');
     await screen.findByLabelText(/Call from/i);
     await userEvent.click(screen.getByRole('button', { name: /^Call .* from this browser/i }));
 

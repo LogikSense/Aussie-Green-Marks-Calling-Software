@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Device } from '@twilio/voice-sdk';
 import {
   Bot,
   Delete,
+  Search,
+  X,
   Mic,
   MicOff,
   Pause,
@@ -15,10 +17,11 @@ import {
 } from 'lucide-react';
 import {
   calls as callsApi,
+  contacts as contactsApi,
   supervision as supervisionApi,
   telephony as telephonyApi,
 } from '../api/endpoints';
-import { useMutation, useQuery } from '../hooks/useApi';
+import { useDebounced, useMutation, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import TransferDialog from '../components/calls/TransferDialog';
 import {
@@ -59,7 +62,20 @@ export default function DialerPage() {
   const [searchParams] = useSearchParams();
   const [mode, setMode] = useState(searchParams.get('to') ? 'me' : 'agent');
   const [destination, setDestination] = useState(searchParams.get('to') || '');
-  const contactId = searchParams.get('contact') ? Number(searchParams.get('contact')) : null;
+  // Who is being called: a contact from the CRM, or just a typed number.
+  const [contact, setContact] = useState(
+    searchParams.get('contact') ? { id: Number(searchParams.get('contact')), name: null } : null,
+  );
+  const contactId = contact?.id ?? null;
+
+  const pickContact = (item) => {
+    setContact({ id: item.id, name: `${item.first_name} ${item.last_name}`.trim() });
+    setDestination(item.phone_e164);
+  };
+  const typeNumber = (value) => {
+    setContact(null);
+    setDestination(value);
+  };
 
   const callerIds = useQuery(({ signal }) => telephonyApi.callerIds({ signal }));
 
@@ -87,7 +103,8 @@ export default function DialerPage() {
             </Button>
           </div>
 
-          <Keypad value={destination} onChange={setDestination} />
+          <ContactPicker selected={contact} onPick={pickContact} onClear={() => setContact(null)} />
+          <Keypad value={destination} onChange={typeNumber} />
         </Card>
 
         {mode === 'agent' ? (
@@ -102,6 +119,73 @@ export default function DialerPage() {
         )}
       </div>
     </>
+  );
+}
+
+/**
+ * Pick someone from the CRM. The number field below fills from the contact,
+ * and the call is recorded against them; typing a number clears the pick.
+ */
+function ContactPicker({ selected, onPick, onClear }) {
+  const [term, setTerm] = useState('');
+  const search = useDebounced(term.trim(), 250);
+  const results = useQuery(
+    ({ signal }) => contactsApi.list({ search, limit: 8 }, { signal }),
+    { deps: [search], enabled: search.length >= 2 },
+  );
+  const items = (results.data?.items || []).filter((item) => item.phone_e164);
+
+  if (selected) {
+    return (
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+        <span>
+          Calling <span className="font-medium">{selected.name || `contact #${selected.id}`}</span>
+        </span>
+        <Button variant="ghost" size="sm" onClick={onClear} aria-label="Clear contact">
+          <X className="h-4 w-4" aria-hidden />
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mb-4 space-y-2">
+      <Field label="Contact" hint="Search your contacts by name or number, or type a number below.">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input
+            value={term}
+            onChange={(event) => setTerm(event.target.value)}
+            placeholder="Priya, or 0406…"
+            className="pl-9"
+            aria-label="Search contacts"
+          />
+        </div>
+      </Field>
+      {search.length >= 2 && (
+        <ul className="max-h-48 overflow-y-auto rounded-xl border border-border" aria-label="Matching contacts">
+          {results.isLoading && <li className="px-3 py-2 text-xs text-muted-foreground">Searching…</li>}
+          {!results.isLoading && items.length === 0 && (
+            <li className="px-3 py-2 text-xs text-muted-foreground">No contact with a phone number matches.</li>
+          )}
+          {items.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-accent"
+                onClick={() => {
+                  onPick(item);
+                  setTerm('');
+                }}
+              >
+                <span>{`${item.first_name} ${item.last_name}`.trim()}</span>
+                <span className="tabular-nums text-muted-foreground">{formatPhone(item.phone_e164)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -234,22 +318,24 @@ function describeProgress(call, device) {
 
 function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
   const { user } = useAuth();
-  // Where to ring *me* for this call. Defaults to what is saved in Settings;
-  // a device whose details are missing is listed, but cannot be chosen.
-  const [device, setDevice] = useState(user?.device || 'browser');
+  // What *I* talk through. The browser needs nothing set up; a mobile or a
+  // desk phone is an alternative handset, offered only once its details are
+  // saved. The customer is rung from the business number either way.
   const deviceOptions = [
-    { value: 'browser', label: 'This browser', available: true },
+    { value: 'browser', label: 'This browser (headset)', available: true },
     {
       value: 'phone',
-      label: user?.phone_e164 ? `My phone (${formatPhone(user.phone_e164)})` : 'My phone (add it in Settings)',
+      label: user?.phone_e164 ? `My mobile (${formatPhone(user.phone_e164)})` : 'My mobile — set up in Settings',
       available: Boolean(user?.phone_e164),
     },
     {
       value: 'sip',
-      label: user?.sip_uri ? `My desk phone (${user.sip_uri})` : 'My desk phone (add it in Settings)',
+      label: user?.sip_uri ? `My desk phone (${user.sip_uri})` : 'My desk phone — set up in Settings',
       available: Boolean(user?.sip_uri),
     },
   ];
+  const saved = deviceOptions.find((option) => option.value === user?.device);
+  const [device, setDevice] = useState(saved?.available ? saved.value : 'browser');
   const [callerIdNumberId, setCallerIdNumberId] = useState('');
   const [activeCallId, setActiveCallId] = useState(null);
   const [isOnHold, setIsOnHold] = useState(false);
@@ -306,14 +392,13 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
   };
 
   const deviceLabel = labelFor(USER_DEVICE_LABELS, device);
-  const deviceReady =
-    device === 'browser' || (device === 'phone' && user?.phone_e164) || (device === 'sip' && user?.sip_uri);
+  const deviceReady = deviceOptions.find((option) => option.value === device)?.available ?? false;
 
   return (
     <Card>
       <CardHeader
         title="Call myself"
-        description={`${DEVICE_SENTENCE[device] || DEVICE_SENTENCE.phone} first; accept, and the customer is rung from your business number. Recorded, in history, and supervisors can join.`}
+        description="You talk to the customer yourself. The customer is rung from one of your business numbers and never sees anything else. Recorded, in history, and supervisors can join."
         actions={
           device === 'browser' ? (
             <BrowserSoftphone active={Boolean(activeCallId) && !ended} />
@@ -327,14 +412,14 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
         <ErrorState error={start.error || callerIdsError || call.error || end.error} />
 
         <Field
-          label="Ring me on"
-          hint="The phone you will talk on. The customer never sees it."
+          label="Talk through"
+          hint="Where the call comes to you: this browser needs nothing set up. A mobile or desk phone can be added under Settings."
         >
           <Select
             value={device}
             disabled={Boolean(activeCallId) && !ended}
             onChange={(event) => setDevice(event.target.value)}
-            aria-label="Ring me on"
+            aria-label="Talk through"
           >
             {deviceOptions.map((option) => (
               <option key={option.value} value={option.value} disabled={!option.available}>
@@ -343,16 +428,6 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
             ))}
           </Select>
         </Field>
-
-        {!deviceReady && (
-          <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-            That device has no number saved yet. Add your personal mobile or desk phone under{' '}
-            <Link to="/settings" className="font-medium underline">
-              Settings → How to reach me
-            </Link>
-            , or pick &ldquo;This browser&rdquo;.
-          </p>
-        )}
 
         {callerIds.length === 0 ? (
           <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
@@ -505,7 +580,13 @@ function BrowserSoftphone({ active }) {
         device.on('error', (fault) => {
           if (cancelled) return;
           setDeviceState('error');
-          setError({ message: fault?.message || 'The softphone reported an error.' });
+          // The carrier's own code and sentence, so a bad token or a blocked
+          // microphone is named rather than shown as a bare "Unavailable".
+          setError({
+            message: `The softphone could not start${fault?.code ? ` (Twilio ${fault.code})` : ''}: ${
+              fault?.message || 'no reason was given.'
+            } An administrator should check the Twilio Voice SDK credentials on the server.`,
+          });
         });
         device.on('tokenWillExpire', async () => {
           try {
@@ -547,7 +628,7 @@ function BrowserSoftphone({ active }) {
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
-      {error && <span className="text-xs text-destructive">{error.message}</span>}
+      {error && <ErrorState error={error} className="basis-full" />}
       {deviceState === 'connecting' && <Spinner label="Starting the softphone" className="py-0" />}
       {deviceState === 'ringing' && (
         <>
