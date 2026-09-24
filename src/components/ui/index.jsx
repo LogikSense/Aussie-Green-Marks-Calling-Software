@@ -267,6 +267,16 @@ export function ErrorState({ error, onRetry, className }) {
       )}
       <div className="min-w-0 flex-1">
         <p className="font-medium">{error.message}</p>
+        {Array.isArray(error.details?.fields) && error.details.fields.length > 0 && (
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+            {error.details.fields.map(({ field, message }) => (
+              <li key={`${field}:${message}`}>
+                {field ? <span className="font-medium">{field}: </span> : null}
+                {message}
+              </li>
+            ))}
+          </ul>
+        )}
         {error.reference && (
           <p className="mt-1 text-xs opacity-80">
             Reference <code className="font-mono">{error.reference}</code>

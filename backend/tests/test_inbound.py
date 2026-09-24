@@ -329,3 +329,65 @@ def test_call_history_can_be_filtered_by_direction(api, org):
     assert inbound["items"][0]["direction"] == "inbound"
     assert inbound["items"][0]["from_number"] == "+61406511984"
     assert outbound["total"] == 0
+
+
+# ================================================ a Crazytel number on Vapi
+def test_an_inbound_call_answered_by_vapi_on_a_connected_number_is_recorded(api, org):
+    """Found live: Vapi answered a call to a connected Crazytel number and this
+    platform never recorded it, because the webhook only knew calls it had
+    placed. An inbound call is matched to the number by Vapi's number id,
+    checked against that organisation's secret, and recorded with its
+    transcript."""
+    from app.core.security import encrypt_secret
+
+    db = org["db"]
+    tenant = org["tenant"]
+    row = db.query(TenantSettings).filter(TenantSettings.tenant_id == tenant.id).one()
+    row.vapi_server_secret = encrypt_secret("vapi-cb-secret")
+    db.add(
+        PhoneNumber(
+            tenant_id=tenant.id, provider=Provider.CRAZYTEL, phone_number="+61370369710",
+            country="AU", status=NumberStatus.ACTIVE, voice_engine_number_id="vapi-num-9",
+        )
+    )
+    db.commit()
+
+    report = {
+        "message": {
+            "type": "end-of-call-report",
+            "endedReason": "customer-ended-call",
+            "call": {
+                "id": "vapi-call-1", "type": "inboundPhoneCall", "phoneNumberId": "vapi-num-9",
+                "customer": {"number": "+61406511984"}, "status": "ended",
+                "startedAt": "2026-09-23T13:40:00.000Z", "endedAt": "2026-09-23T13:41:30.000Z",
+            },
+            "artifact": {"transcript": "AI: Aussie Green Marks, how can I help?\nUser: Just testing."},
+        }
+    }
+
+    rejected = api.client.post(
+        "/api/v1/webhooks/vapi/report", json=report, headers={"x-vapi-secret": "wrong"}
+    )
+    assert rejected.status_code == 401
+    assert db.query(Call).count() == 0
+
+    accepted = api.client.post(
+        "/api/v1/webhooks/vapi/report", json=report, headers={"x-vapi-secret": "vapi-cb-secret"}
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    db.expire_all()
+    call = db.query(Call).one()
+    assert call.direction is CallDirection.INBOUND
+    assert call.provider is Provider.VAPI
+    assert call.tenant_id == tenant.id
+    assert call.to_number == "+61370369710"
+    assert call.from_number == "+61406511984"
+    assert "Just testing" in (call.transcript or "")
+    assert call.customer_id is not None
+    caller = db.get(Customer, call.customer_id)
+    assert caller.phone_e164 == "+61406511984"
+
+    # Vapi retries: the same report lands on the same row.
+    api.client.post("/api/v1/webhooks/vapi/report", json=report, headers={"x-vapi-secret": "vapi-cb-secret"})
+    assert db.query(Call).count() == 1

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Hash, Info, Plus, RefreshCw, RotateCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Check, Hash, Info, Plus, RefreshCw, RotateCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { auth as authApi, carriers as carriersApi, numbers as numbersApi } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
@@ -63,6 +63,10 @@ export default function NumbersPage() {
 
   const rows = query.data?.items || [];
 
+  // Connecting a bought number to the voice engine can fail after the carrier
+  // has already sold it; the number stays, marked, and this retries the step.
+  const connect = useMutation((id) => numbersApi.connect(id), { onSuccess: query.refetch });
+
   return (
     <>
       <PageHeader
@@ -86,6 +90,8 @@ export default function NumbersPage() {
           }}
         />
       )}
+
+      <ErrorState error={connect.error} />
 
       <Card>
         <CardHeader
@@ -122,7 +128,22 @@ export default function NumbersPage() {
                             between a number that looks fine and a campaign that
                             fails on its first lead. */}
                         {number.provider === 'crazytel' && !number.bridged && (
-                          <Badge tone="caution">Not connected</Badge>
+                          <>
+                            <Badge tone="caution">Not connected</Badge>
+                            {hasRole('supervisor') && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                isPending={connect.isPending}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  connect.mutate(number.id).catch(() => {});
+                                }}
+                              >
+                                Connect
+                              </Button>
+                            )}
+                          </>
                         )}
                       </p>
                       <p className="text-xs text-muted-foreground">
@@ -294,6 +315,13 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
     { deps: [active, filters.country], enabled: open && Boolean(active) && honours('state') },
   );
 
+  // A carrier the organisation pays directly debits number fees from its own
+  // account balance, which is a different purse from this platform's wallet.
+  const balance = useQuery(
+    ({ signal }) => carriersApi.balance(active, { signal }),
+    { deps: [active], enabled: open && Boolean(active) && Boolean(capabilities.data?.requires_registration) },
+  );
+
   const search = useMutation(() =>
     numbersApi.available({
       provider: active,
@@ -306,18 +334,34 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
     }),
   );
 
+  const [notice, setNotice] = useState(null);
   const purchase = useMutation(
     () => numbersApi.purchase({ provider: active, phone_number: selected }),
     {
-      onSuccess: () => {
+      onSuccess: (bought) => {
         onPurchased();
-        onClose();
         setSelected(null);
+        if (bought?.connection_issue) {
+          // Bought and recorded, but not yet dialable: say so here, where the
+          // operator is looking, rather than closing on a half-finished state.
+          setNotice(
+            `${formatPhone(bought.phone_number)} is bought but not connected yet: ${bought.connection_issue} Use “Connect” on the number to try again.`,
+          );
+          return;
+        }
+        onClose();
       },
     },
   );
 
   const set = (patch) => setFilters((current) => ({ ...current, ...patch }));
+  const balanceLine =
+    balance.data != null ? (
+      <p className="text-xs text-muted-foreground" data-testid="carrier-balance">
+        {labelFor(PROVIDER_LABELS, active)} balance {formatCurrency(balance.data)} — the carrier
+        debits the setup and monthly fees from this, not from your platform wallet.
+      </p>
+    ) : null;
   const needsRegistration =
     capabilities.data?.requires_registration && !capabilities.data?.registered;
 
@@ -359,6 +403,8 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
             </span>
           </p>
         )}
+
+        {notice && <ErrorState error={{ message: notice, isNotConfigured: true }} />}
 
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Provider">
@@ -430,6 +476,8 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
           )}
         </div>
 
+        {balanceLine}
+
         <Button
           variant="outline"
           className="w-full"
@@ -475,6 +523,9 @@ function BuyNumberDialog({ open, onClose, providers, onPurchased }) {
                       {item.monthly_cost != null && (
                         <span className="tabular-nums">
                           {formatCurrency(item.monthly_cost)}/mo
+                          {item.capabilities?.setup_fee > 0 && (
+                            <> + {formatCurrency(item.capabilities.setup_fee)} setup</>
+                          )}
                         </span>
                       )}
                     </span>
@@ -520,9 +571,11 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
       onClose();
     },
   });
+  const connect = useMutation(() => numbersApi.connect(number.id), { onSuccess: onChanged });
 
   if (!number) return null;
   const health = number.health;
+  const needsBridge = Boolean(capabilities.data?.requires_bridge);
 
   return (
     <Dialog
@@ -535,9 +588,43 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
       <div className="space-y-5">
         <ErrorState
           error={
-            assign.error || inbound.error || complaint.error || attestation.error || rotate.error || release.error
+            assign.error || inbound.error || complaint.error || attestation.error || rotate.error || release.error || connect.error
           }
         />
+
+        {needsBridge && (
+          <section>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Connection
+            </h3>
+            {/* A carrier that only supplies transport: the number is dialled
+                and answered through the voice engine over the carrier's SIP
+                trunk, and until that link exists it can do neither. */}
+            {number.bridged ? (
+              <p className="flex items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400">
+                <Check className="h-4 w-4" aria-hidden />
+                Connected to the voice engine through the carrier trunk. Campaigns can dial from it and the AI can answer it.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <Badge tone="caution">Not connected</Badge>
+                <span className="text-muted-foreground">
+                  Bought, but the voice engine cannot reach it yet, so it cannot make or take calls.
+                </span>
+                {hasRole('supervisor') && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    isPending={connect.isPending}
+                    onClick={() => connect.mutate().catch(() => {})}
+                  >
+                    Connect
+                  </Button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
 
         {hasRole('supervisor') && (
           <section>

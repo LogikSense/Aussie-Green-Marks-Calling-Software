@@ -132,6 +132,11 @@ class TenantSettings(TimestampMixin, Base):
     # Outbound notifications
     webhook_url: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)
     webhook_secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    #: What Vapi presents when it calls this platform back about a call on a
+    #: number this platform connected. Generated here and handed to Vapi with
+    #: the callback address; never typed by anyone. Separate from
+    #: ``webhook_secret``, which is given to the organisation's own systems.
+    vapi_server_secret: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
 
     # Omnichannel
     chatwoot_url: Mapped[str] = mapped_column(String(512), default="", server_default="", nullable=False)

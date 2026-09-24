@@ -81,14 +81,9 @@ export default function CarrierRegistration({ provider, disabled = false }) {
     return <ErrorState error={registration.error} onRetry={registration.refetch} />;
   }
 
-  const choose = (patch) =>
-    select
-      .mutate({
-        address_id: data.address_id || '',
-        person_id: data.person_id || '',
-        ...patch,
-      })
-      .catch(() => {});
+  // Only the side that changed is sent: the other may not be chosen yet, and
+  // sending it blank made the first choice fail validation.
+  const choose = (patch) => select.mutate(patch).catch(() => {});
 
   return (
     <div className="space-y-4">
