@@ -1070,8 +1070,8 @@ function MyDeviceCard() {
   return (
     <Card>
       <CardHeader
-        title="My device"
-        description="What rings when you make a call yourself, or when a number set to ring you is called. The customer only ever sees the business number."
+        title="How to reach me"
+        description="Your personal mobile or desk phone, so the platform can ring you when you make a call yourself or when a number set to ring you is called. This is not a business number and customers never see it: the number they see is a purchased number, chosen on the Dialer."
         actions={
           <Button
             size="sm"
@@ -1085,11 +1085,11 @@ function MyDeviceCard() {
         }
       />
       <div className="grid gap-4 p-6 sm:grid-cols-3">
-        <Field label="Ring me on">
+        <Field label="Ring me on by default">
           <Select
             value={form.device}
             onChange={(event) => setForm({ ...form, device: event.target.value })}
-            aria-label="Ring me on"
+            aria-label="Ring me on by default"
           >
             {Object.entries(USER_DEVICE_LABELS).map(([value, label]) => (
               <option key={value} value={value}>
@@ -1099,14 +1099,14 @@ function MyDeviceCard() {
           </Select>
         </Field>
         <Field
-          label="My phone number"
-          hint={needsPhone ? 'Required for this device.' : 'Kept for when you switch to your phone.'}
+          label="My personal mobile"
+          hint={needsPhone ? 'The phone that rings for you. Required for this device.' : 'The phone that rings for you when you choose it on the Dialer.'}
         >
           <Input
             value={form.phone}
             placeholder="+61 4xx xxx xxx"
             onChange={(event) => setForm({ ...form, phone: event.target.value })}
-            aria-label="My phone number"
+            aria-label="My personal mobile"
           />
         </Field>
         <Field

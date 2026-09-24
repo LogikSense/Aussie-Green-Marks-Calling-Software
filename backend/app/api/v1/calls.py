@@ -240,6 +240,7 @@ async def human_dial(data: HumanCallRequest, scope: Scope) -> CallDetailOut:
         customer=contact,
         caller_id=caller_id,
         display_name=contact.full_name if contact else None,
+        device=data.device,
     )
     return _present(call, CallDetailOut)
 

@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -74,6 +74,7 @@ describe('calling yourself', () => {
       phone: '+61406511984',
       contact_id: undefined,
       caller_id_number_id: 11,
+      device: 'phone',
     });
     expect(await screen.findByText(/Your phone rings. Answer and press 1/i)).toBeInTheDocument();
     // Nothing to hold or transfer yet: the customer has not been dialled.
@@ -131,7 +132,7 @@ describe('calling yourself', () => {
     currentUser = { id: 1, device: 'phone', phone_e164: null };
     renderDialer('/dialer?to=%2B61406511984');
 
-    expect(await screen.findByText(/Your device is not set up yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/That device has no number saved yet/i)).toBeInTheDocument();
     await screen.findByLabelText(/Call from/i);
     expect(screen.getByRole('button', { name: /^Call .* from my phone/i })).toBeDisabled();
   });
@@ -146,5 +147,25 @@ describe('calling yourself', () => {
     // The carrier confirms registration; the mock has to say so itself.
     await act(async () => events.registered());
     expect(await screen.findByText('Ready')).toBeInTheDocument();
+  });
+});
+
+
+describe('choosing where to be rung', () => {
+  it('lets me pick this browser on the Dialer when my phone is not saved', async () => {
+    currentUser = { id: 1, device: 'phone', phone_e164: null };
+    callsApi.human.mockResolvedValue(call());
+    callsApi.get.mockResolvedValue(call());
+
+    renderDialer('/dialer?to=%2B61406511984');
+    const ringMe = await screen.findByLabelText(/Ring me on/i);
+    expect(within(ringMe).getByRole('option', { name: /My phone \(add it in Settings\)/ })).toBeDisabled();
+
+    await userEvent.selectOptions(ringMe, 'browser');
+    await screen.findByLabelText(/Call from/i);
+    await userEvent.click(screen.getByRole('button', { name: /^Call .* from this browser/i }));
+
+    await waitFor(() => expect(callsApi.human).toHaveBeenCalled());
+    expect(callsApi.human.mock.calls[0][0]).toMatchObject({ device: 'browser' });
   });
 });

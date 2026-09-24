@@ -234,7 +234,22 @@ function describeProgress(call, device) {
 
 function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
   const { user } = useAuth();
-  const device = user?.device || 'browser';
+  // Where to ring *me* for this call. Defaults to what is saved in Settings;
+  // a device whose details are missing is listed, but cannot be chosen.
+  const [device, setDevice] = useState(user?.device || 'browser');
+  const deviceOptions = [
+    { value: 'browser', label: 'This browser', available: true },
+    {
+      value: 'phone',
+      label: user?.phone_e164 ? `My phone (${formatPhone(user.phone_e164)})` : 'My phone (add it in Settings)',
+      available: Boolean(user?.phone_e164),
+    },
+    {
+      value: 'sip',
+      label: user?.sip_uri ? `My desk phone (${user.sip_uri})` : 'My desk phone (add it in Settings)',
+      available: Boolean(user?.sip_uri),
+    },
+  ];
   const [callerIdNumberId, setCallerIdNumberId] = useState('');
   const [activeCallId, setActiveCallId] = useState(null);
   const [isOnHold, setIsOnHold] = useState(false);
@@ -271,6 +286,7 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
         phone: contactId ? undefined : destination.trim(),
         contact_id: contactId || undefined,
         caller_id_number_id: callerIdNumberId ? Number(callerIdNumberId) : undefined,
+        device,
       }),
     {
       onSuccess: (placed) => {
@@ -310,13 +326,31 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
       <div className="space-y-4 p-6">
         <ErrorState error={start.error || callerIdsError || call.error || end.error} />
 
+        <Field
+          label="Ring me on"
+          hint="The phone you will talk on. The customer never sees it."
+        >
+          <Select
+            value={device}
+            disabled={Boolean(activeCallId) && !ended}
+            onChange={(event) => setDevice(event.target.value)}
+            aria-label="Ring me on"
+          >
+            {deviceOptions.map((option) => (
+              <option key={option.value} value={option.value} disabled={!option.available}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
         {!deviceReady && (
           <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">
-            Your device is not set up yet. Add your number under{' '}
+            That device has no number saved yet. Add your personal mobile or desk phone under{' '}
             <Link to="/settings" className="font-medium underline">
-              Settings → My device
+              Settings → How to reach me
             </Link>
-            .
+            , or pick &ldquo;This browser&rdquo;.
           </p>
         )}
 
@@ -326,7 +360,10 @@ function HumanCallPanel({ destination, contactId, callerIds, callerIdsError }) {
             under Phone numbers.
           </p>
         ) : (
-          <Field label="The customer will see" hint="Your own number first, then shared ones.">
+          <Field
+            label="The customer will see"
+            hint="A purchased business number. Your assigned number first, then shared ones."
+          >
             <Select
               value={callerIdNumberId}
               disabled={Boolean(activeCallId) && !ended}

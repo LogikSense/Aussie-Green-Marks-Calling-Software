@@ -683,6 +683,8 @@ class HumanCallRequest(Schema):
     contact_id: Optional[int] = None
     #: A specific number to call from; otherwise the platform chooses.
     caller_id_number_id: Optional[int] = None
+    #: Where to ring the person for this call; otherwise their saved default.
+    device: Optional[UserDevice] = None
 
     @model_validator(mode="after")
     def _someone_to_call(self) -> "HumanCallRequest":

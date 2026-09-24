@@ -518,3 +518,20 @@ def test_calling_your_own_device_is_refused_before_anything_rings(api, org, twil
     assert "your own phone" in response.json()["error"]["message"]
     assert twilio.created == []
     assert org.db.query(Call).count() == 0
+
+
+def test_the_device_can_be_chosen_per_call_from_the_saved_details(api, org, twilio):
+    """The choice of where to be rung sits on the Dialer, next to the choice
+    of what the customer sees; the saved details only have to exist."""
+    auth = _login(api.client)
+    response = api.client.post(
+        "/api/v1/calls/human", headers=auth, json={"contact_id": org.customer.id, "device": "browser"}
+    )
+    assert response.status_code == 201, response.text
+    assert twilio.created[0]["to"] == f"client:agent-{org.agent.id}"
+
+    missing = api.client.post(
+        "/api/v1/calls/human", headers=auth, json={"contact_id": org.customer.id, "device": "sip"}
+    )
+    assert missing.status_code == 422
+    assert "SIP address" in missing.json()["error"]["message"]

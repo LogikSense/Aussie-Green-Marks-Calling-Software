@@ -500,8 +500,8 @@ describe('my device', () => {
 
     renderPage(<SettingsPage />);
 
-    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on/i), 'phone');
-    await userEvent.type(screen.getByLabelText(/My phone number/i), '0411 222 333');
+    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on by default/i), 'phone');
+    await userEvent.type(screen.getByLabelText(/My personal mobile/i), '0411 222 333');
     await userEvent.click(screen.getByRole('button', { name: /Save my device/i }));
 
     await waitFor(() => expect(endpoints.auth.updateMe).toHaveBeenCalled());
@@ -517,7 +517,7 @@ describe('my device', () => {
 
     renderPage(<SettingsPage />);
 
-    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on/i), 'phone');
+    await userEvent.selectOptions(await screen.findByLabelText(/Ring me on by default/i), 'phone');
     expect(screen.getByRole('button', { name: /Save my device/i })).toBeDisabled();
   });
 });

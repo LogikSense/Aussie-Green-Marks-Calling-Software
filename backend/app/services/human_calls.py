@@ -92,15 +92,17 @@ class DeviceTarget:
     whisper: bool
 
 
-def device_target(user: User) -> DeviceTarget:
-    """The user's active device, refusing with what to set when it is incomplete."""
-    if user.device is UserDevice.PHONE:
+def device_target(user: User, device: Optional[UserDevice] = None) -> DeviceTarget:
+    """Where to ring the user: the device they chose for this call, or their
+    default. Refuses with what to set when that device is incomplete."""
+    chosen = device or user.device
+    if chosen is UserDevice.PHONE:
         if not user.phone_e164:
             raise ValidationError(
                 "Add your phone number under Settings › My device before calling from your phone."
             )
         return DeviceTarget(UserDevice.PHONE, user.phone_e164, whisper=True)
-    if user.device is UserDevice.SIP:
+    if chosen is UserDevice.SIP:
         if not user.sip_uri:
             raise ValidationError(
                 "Add your desk phone's SIP address under Settings › My device first."
@@ -179,6 +181,7 @@ async def start_outbound(
     customer: Optional[Customer],
     caller_id: PhoneNumber,
     display_name: Optional[str] = None,
+    device: Optional[UserDevice] = None,
 ) -> Call:
     """Ring the agent's device; the customer is dialled once they accept.
 
@@ -186,7 +189,7 @@ async def start_outbound(
     anything, so a refused or unanswered agent leg is a cancelled call with
     its money returned, never a charge with no record.
     """
-    target = device_target(agent)
+    target = device_target(agent, device)
     _require_public_origin()
     if target.device is UserDevice.PHONE and destination == agent.phone_e164:
         raise ValidationError(
