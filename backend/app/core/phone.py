@@ -151,6 +151,20 @@ def _parse_or_invalid(value: str, region: Optional[str]) -> ParsedPhone:
     )
 
 
+def format_for_speech(number: str) -> str:
+    """A number grouped the way people say it, for text-to-speech.
+
+    ``+61 406 511 984`` is read digit by digit in groups; ``+61406511984`` is
+    read as a quantity in the billions. Falls back to the input when it is
+    not a parseable number.
+    """
+    try:
+        parsed = phonenumbers.parse(number, None)
+        return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+    except NumberParseException:
+        return number
+
+
 def describe(number: str) -> str:
     """Human-readable location for an E.164 number, for operator-facing display."""
     try:

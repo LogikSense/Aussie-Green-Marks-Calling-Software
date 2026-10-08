@@ -87,7 +87,9 @@ Required:
 
 Worth knowing:
 
-* `PUBLIC_BASE_URL` — the HTTPS origin providers call back to. Optional for
+* `PUBLIC_BASE_URL` — the HTTPS origin providers call back to. **Required for
+  calls a person makes or takes themselves** (the carrier asks it what to do
+  when their device answers). Optional for
   outbound (results are then polled, arriving within about a minute), **required
   for inbound AI transcripts and for answering inbound calls at all**.
 * `OUTBOUND_HTTP_ALLOWED_HOSTS` — the only hosts the server will call at a

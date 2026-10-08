@@ -393,8 +393,22 @@ async def sync_call(db: Session, *, call: Call) -> Call:
     if not call.provider_call_id:
         raise ValidationError("This call has not been accepted by a provider yet.")
 
-    provider = get_voice_provider(db, call.tenant_id, call.provider)
-    snapshot = await provider.fetch_call(call.provider_call_id)
+    snapshot = await fetch_provider_snapshot(db, call)
     apply_snapshot(db, call=call, snapshot=snapshot)
     db.commit()
     return call
+
+
+async def fetch_provider_snapshot(db: Session, call: Call) -> CallSnapshot:
+    """Ask whoever carries the call for its current state.
+
+    A human call is carried by the conference engine, which is not a voice
+    engine in the registry's sense; every other call belongs to one.
+    """
+    from app.models.enums import CallKind
+    from app.services import human_calls
+
+    if call.kind is CallKind.HUMAN:
+        return await human_calls.fetch_snapshot(call)
+    provider = get_voice_provider(db, call.tenant_id, call.provider)
+    return await provider.fetch_call(call.provider_call_id)

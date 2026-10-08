@@ -13,6 +13,7 @@ export const auth = {
   refresh: (refreshToken) => api.post('/auth/refresh', { refresh_token: refreshToken }),
   logout: (refreshToken) => api.post('/auth/logout', { refresh_token: refreshToken }),
   me: (options) => api.get('/auth/me', options),
+  updateMe: (payload) => api.patch('/auth/me', payload),
   changePassword: (currentPassword, newPassword) =>
     api.post('/auth/change-password', {
       current_password: currentPassword,
@@ -71,6 +72,7 @@ export const calls = {
   sync: (id) => api.post(`/calls/${id}/sync`),
   cancel: (id) => api.post(`/calls/${id}/cancel`),
   dial: (payload) => api.post('/calls/dial', payload),
+  human: (payload) => api.post('/calls/human', payload),
 };
 
 export const numbers = {
@@ -173,6 +175,7 @@ export const voices = {
 export const telephony = {
   token: () => api.post('/telephony/token'),
   callerIds: (options) => api.get('/telephony/caller-ids', options),
+  testDevice: () => api.post('/telephony/device/test'),
 };
 
 export const health = {

@@ -29,6 +29,8 @@ from app.schemas.models import (
     RegisterRequest,
     ResetPasswordRequest,
     SessionOut,
+    MeOut,
+    ProfileUpdate,
     UserOut,
 )
 from app.services import auth as auth_service, email as email_service
@@ -125,9 +127,31 @@ def logout(data: RefreshRequest, db: DbSession) -> Acknowledged:
     return Acknowledged(message="Signed out.")
 
 
-@router.get("/me", response_model=UserOut)
-def me(user: CurrentUser) -> UserOut:
-    return UserOut.model_validate(user)
+@router.get("/me", response_model=MeOut)
+def me(user: CurrentUser) -> MeOut:
+    return MeOut.model_validate(user)
+
+
+@router.patch("/me", response_model=MeOut)
+def update_me(data: ProfileUpdate, scope: Scope) -> MeOut:
+    """Change your own name or the device the platform rings you on."""
+    from app.services import human_calls
+
+    user = scope.user
+    if data.full_name is not None:
+        user.full_name = data.full_name.strip() or None
+    touched = {"device", "phone", "sip_uri"} & set(data.model_dump(exclude_unset=True))
+    if touched:
+        human_calls.set_device(
+            user,
+            device=data.device if data.device is not None else user.device,
+            phone=data.phone if "phone" in touched else user.phone_e164,
+            sip=data.sip_uri if "sip_uri" in touched else user.sip_uri,
+            region=data.phone_country,
+        )
+    scope.commit()
+    logger.info("profile_updated user_id=%s fields=%s", user.id, sorted(data.model_dump(exclude_unset=True)))
+    return MeOut.model_validate(user)
 
 
 @router.post("/change-password", response_model=Acknowledged)

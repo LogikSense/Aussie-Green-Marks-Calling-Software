@@ -200,6 +200,37 @@ class VoiceResponse:
             child.set("statusCallbackEvent", "initiated ringing answered completed")
         return self
 
+    def gather_digit(
+        self,
+        prompt: str,
+        *,
+        action_url: str,
+        timeout: int = 10,
+        voice: str = "alice",
+        language: str = "en-AU",
+    ) -> "VoiceResponse":
+        """Ask for one key press while speaking a prompt.
+
+        The whisper on a staff member's own phone: "Connecting you to Priya
+        Nair, press 1 to accept." Without a key press there is no way to tell
+        a person picking up from their voicemail picking up, and a customer
+        would be bridged to a recording.
+        """
+        gather = ET.SubElement(
+            self._root,
+            "Gather",
+            {
+                "action": _https_url(action_url),
+                "method": "POST",
+                "numDigits": "1",
+                "timeout": str(_bounded(timeout, 3, 30)),
+                "actionOnEmptyResult": "true",
+            },
+        )
+        say = ET.SubElement(gather, "Say", {"voice": voice, "language": language})
+        say.text = (prompt or "").strip()[:2000]
+        return self
+
     def dial_conference(
         self,
         name: str,
@@ -210,6 +241,10 @@ class VoiceResponse:
         end_on_exit: bool = False,
         beep: bool = False,
         status_callback: Optional[str] = None,
+        record: bool = False,
+        recording_status_callback: Optional[str] = None,
+        wait_url: Optional[str] = None,
+        caller_id: Optional[str] = None,
     ) -> "VoiceResponse":
         """Join a conference.
 
@@ -219,7 +254,10 @@ class VoiceResponse:
         previous implementation had empty ``pass`` branches for listen and
         whisper because a bare ``<Say>`` cannot express any of this.
         """
-        dial = ET.SubElement(self._root, "Dial")
+        dial_attributes = {}
+        if caller_id:
+            dial_attributes["callerId"] = e164(caller_id, field="caller ID")
+        dial = ET.SubElement(self._root, "Dial", dial_attributes)
         attributes = {
             "muted": "true" if muted else "false",
             "startConferenceOnEnter": "true" if start_on_enter else "false",
@@ -231,6 +269,18 @@ class VoiceResponse:
         if status_callback:
             attributes["statusCallback"] = _https_url(status_callback)
             attributes["statusCallbackEvent"] = "start end join leave"
+        if record:
+            # From the start, not from answer: a conference has no single
+            # "answer" moment, and the carrier records the mixed audio.
+            attributes["record"] = "record-from-start"
+            if recording_status_callback:
+                attributes["recordingStatusCallback"] = _https_url(recording_status_callback)
+                attributes["recordingStatusCallbackEvent"] = "completed"
+        if wait_url is not None:
+            # Silence rather than the carrier's default hold music while the
+            # other party is still being rung; an empty string is how Twilio
+            # spells "no wait audio".
+            attributes["waitUrl"] = _https_url(wait_url) if wait_url else ""
         conference = ET.SubElement(dial, "Conference", attributes)
         conference.text = resource_name(name, field="conference name")
         return self

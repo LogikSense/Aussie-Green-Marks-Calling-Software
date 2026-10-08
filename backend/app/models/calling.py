@@ -25,6 +25,7 @@ from app.db.types import JSONType, UTCDateTime, Money
 from app.models.crm import Customer
 from app.models.enums import (
     CallDirection,
+    CallKind,
     CallOutcome,
     CallStatus,
     CampaignStatus,
@@ -202,6 +203,7 @@ class Call(TimestampMixin, Base):
         UniqueConstraint("provider", "provider_call_id", name="uq_calls_provider_provider_call_id"),
         Index("ix_calls_tenant_id_created_at", "tenant_id", "created_at"),
         Index("ix_calls_tenant_id_status", "tenant_id", "status"),
+        Index("ix_calls_tenant_id_kind", "tenant_id", "kind"),
         Index("ix_calls_from_number_id_ended_at", "from_number_id", "ended_at"),
         Index("ix_calls_campaign_id_outcome", "campaign_id", "outcome"),
         CheckConstraint("duration_seconds IS NULL OR duration_seconds >= 0", name="duration_non_negative"),
@@ -223,6 +225,15 @@ class Call(TimestampMixin, Base):
         enum_column(CallDirection, length=16),
         default=CallDirection.OUTBOUND,
         server_default=CallDirection.OUTBOUND.value,
+        nullable=False,
+    )
+    #: Whether the AI or a person spoke for the organisation. Reporting keeps
+    #: the two apart: a human call says nothing about the agent's prompt, and
+    #: an AI call nothing about a person's performance.
+    kind: Mapped[CallKind] = mapped_column(
+        enum_column(CallKind, length=16),
+        default=CallKind.AI,
+        server_default=CallKind.AI.value,
         nullable=False,
     )
 

@@ -12,7 +12,8 @@ from app.models.enums import NumberStatus
 from app.models.telephony import PhoneNumber
 from app.providers.twilio import issue_voice_token
 from app.schemas.models import NumberOut, VoiceTokenOut
-from app.services import supervision as supervision_service
+from app.schemas.common import Acknowledged
+from app.services import human_calls, supervision as supervision_service
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,9 @@ def my_caller_ids(scope: Scope) -> list[NumberOut]:
             .where(
                 PhoneNumber.status == NumberStatus.ACTIVE,
                 PhoneNumber.is_spare.is_(False),
+                # A person's call is carried by the one engine with conference
+                # control; a number on another carrier cannot be its caller ID.
+                PhoneNumber.provider == human_calls.CARRIER,
             )
             .order_by(PhoneNumber.id)
         )
@@ -70,3 +74,11 @@ def my_caller_ids(scope: Scope) -> list[NumberOut]:
     mine = [row for row in rows if row.assigned_to_user_id == scope.user_id]
     unassigned = [row for row in rows if row.assigned_to_user_id is None]
     return [NumberOut.model_validate(row) for row in (mine + unassigned)]
+
+
+@router.post("/device/test", response_model=Acknowledged)
+async def test_device(scope: Scope) -> Acknowledged:
+    """Ring the signed-in person's device with a spoken confirmation."""
+    rang = await human_calls.ring_device_test(scope.db, user=scope.user)
+    logger.info("device_test_rung user_id=%s", scope.user_id)
+    return Acknowledged(message=f"Ringing {rang}. Answer it to hear the confirmation.")

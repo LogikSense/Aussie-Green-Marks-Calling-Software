@@ -181,6 +181,16 @@ class TwilioProvider:
         await self._call(self._client.calls(call_sid).update, twiml=twiml)
         return True
 
+    async def end_call(self, call_sid: str) -> bool:
+        """End a leg whatever state it is in.
+
+        Replacing a call's TwiML only works once it is answered; a leg that
+        is still ringing is ended by setting its status (found live: "End"
+        during ringing was refused with error 21220).
+        """
+        await self._call(self._client.calls(call_sid).update, status="completed")
+        return True
+
     async def fetch_call(self, call_sid: str) -> dict:
         call = await self._call(self._client.calls(call_sid).fetch)
         return {
@@ -201,12 +211,16 @@ class TwilioProvider:
         from_: str,
         twiml: str,
         status_callback: Optional[str] = None,
+        timeout: Optional[int] = None,
     ) -> str:
-        """Originate a call leg — used to bring a supervisor into a conference."""
+        """Originate a call leg: a supervisor into a conference, a person's
+        device for a human call, a customer into the bridge."""
         params: dict[str, Any] = {"to": to, "from_": from_, "twiml": twiml}
         if status_callback:
             params["status_callback"] = status_callback
-            params["status_callback_event"] = ["initiated", "answered", "completed"]
+            params["status_callback_event"] = ["initiated", "ringing", "answered", "completed"]
+        if timeout:
+            params["timeout"] = max(5, min(int(timeout), 600))
         call = await self._call(self._client.calls.create, **params)
         return call.sid
 

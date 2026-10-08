@@ -161,6 +161,26 @@ class CallDirection(StrEnum):
     INBOUND = "inbound"
 
 
+class CallKind(StrEnum):
+    """Who spoke for the organisation on the call."""
+
+    #: The AI agent placed or answered it.
+    AI = "ai"
+    #: A person did, from their own device, with the platform bridging.
+    HUMAN = "human"
+
+
+class UserDevice(StrEnum):
+    """How the platform reaches a staff member for a human call."""
+
+    #: The softphone in this web application.
+    BROWSER = "browser"
+    #: Their own phone number — a mobile or a landline.
+    PHONE = "phone"
+    #: A SIP address — a desk phone or a PBX extension.
+    SIP = "sip"
+
+
 class CallStatus(StrEnum):
     QUEUED = "queued"
     RINGING = "ringing"

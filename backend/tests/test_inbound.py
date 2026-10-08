@@ -290,7 +290,22 @@ def test_the_person_policy_needs_a_person(db, tenant_factory):
 
 
 # ============================================================ Twilio, a person
-def test_a_twilio_number_for_a_person_rings_them_and_is_recorded(api, org):
+def test_a_twilio_number_for_a_person_rings_them_and_is_recorded(api, org, monkeypatch):
+    """The person's device — here the browser softphone — is rung as its own
+    leg into the call's conference; the caller waits there. What used to be
+    a bare ``<Dial><Client>`` with no row and no recording."""
+    from types import SimpleNamespace
+
+    from app.services import human_calls
+
+    legs = []
+
+    async def create_call(*, to, from_, twiml, status_callback=None, timeout=None):
+        legs.append(SimpleNamespace(to=to, from_=from_, twiml=twiml))
+        return "CA-agent-leg"
+
+    monkeypatch.setattr(human_calls, "get_twilio", lambda: SimpleNamespace(create_call=create_call))
+
     form = {"To": "+61345178341", "From": "+61406511984", "CallSid": "CA-inbound-1"}
     # Twilio signs the public URL. Behind a TLS proxy the app sees http://, so
     # verification reconstructs the URL from PUBLIC_BASE_URL — the test signs
@@ -302,13 +317,15 @@ def test_a_twilio_number_for_a_person_rings_them_and_is_recorded(api, org):
         headers={"X-Twilio-Signature": _twilio_signature(url, form)},
     )
     assert response.status_code == 200, response.text
-    assert "<Client>" in response.text
+    assert "<Conference" in response.text and 'record="record-from-start"' in response.text
+    assert legs and legs[0].to == f"client:agent-{org['owner'].id}"
 
     db = org["db"]
     db.expire_all()
     call = db.query(Call).filter(Call.provider_call_id == "CA-inbound-1").one()
     assert call.direction is CallDirection.INBOUND
     assert call.provider is Provider.TWILIO
+    assert call.provider_payload["agent_leg_sid"] == "CA-agent-leg"
 
 
 # ============================================================ history

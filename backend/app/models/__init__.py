@@ -14,6 +14,7 @@ from app.models.enums import (
     AutomationRunOutcome,
     Attestation,
     CallDirection,
+    CallKind,
     CallOutcome,
     CallStatus,
     CampaignStatus,
@@ -35,6 +36,7 @@ from app.models.enums import (
     TransactionType,
     TransferStatus,
     TransferType,
+    UserDevice,
 )
 from app.models.telephony import (
     CallTransferLog,
@@ -91,6 +93,7 @@ __all__ = [
     # enums
     "Attestation",
     "CallDirection",
+    "CallKind",
     "CallOutcome",
     "CallStatus",
     "CampaignStatus",
@@ -112,4 +115,5 @@ __all__ = [
     "TransactionType",
     "TransferStatus",
     "TransferType",
+    "UserDevice",
 ]

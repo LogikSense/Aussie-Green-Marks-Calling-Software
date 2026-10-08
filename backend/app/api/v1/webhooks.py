@@ -16,10 +16,10 @@ from typing import Annotated, Any, Mapping, Optional
 from fastapi import APIRouter, Depends, Form, Header, Request, Response
 from sqlalchemy.orm import Session
 
-from app.core.errors import AuthenticationError
+from app.core.errors import AppError, AuthenticationError
 from app.db.session import get_db
 from app.models.calling import Call
-from app.models.enums import NumberInboundPolicy, Provider
+from app.models.enums import CallKind, NumberInboundPolicy, Provider
 from app.models.telephony import PhoneNumber
 from app.models.tenancy import TenantSettings
 from app.providers import webhook_auth
@@ -30,7 +30,7 @@ from app.core.config import settings
 from app.core.security import decrypt_secret
 from app.providers.base import ProviderCredentials
 from app.core.phone import normalise_phone
-from app.services import calls as call_service, dialer, supervision as supervision_service
+from app.services import calls as call_service, dialer, human_calls, supervision as supervision_service
 
 logger = logging.getLogger(__name__)
 
@@ -263,15 +263,26 @@ async def inbound_voice(
             VoiceResponse().say("No agent is available to take this call.").hangup()
         )
 
-    if call_sid:
-        call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_sid)
-        db.commit()
+    if not call_sid:
+        return _twiml(VoiceResponse().say("This call could not be connected.").hangup())
 
-    return _twiml(
-        VoiceResponse().dial_client(
-            supervision_service.agent_identity(agent), caller_id=number.phone_number
+    call = call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_sid)
+    try:
+        response = await human_calls.start_inbound_to_person(db, call=call, agent=agent, caller=caller)
+    except AppError as exc:
+        # The person's device is not set up, or the carrier refused to ring
+        # it. The caller hears that, not silence; the call stays recorded.
+        logger.warning(
+            "inbound_person_unreachable number=%s user_id=%s reason=%s", number.phone_number, agent.id, exc
         )
-    )
+        db.commit()
+        return _twiml(
+            VoiceResponse()
+            .say("Sorry, nobody is available to take your call right now. Please try again later.")
+            .hangup()
+        )
+    db.commit()
+    return _twiml(response)
 
 
 def _number_for(db: Session, called: str) -> Optional[PhoneNumber]:
@@ -280,54 +291,6 @@ def _number_for(db: Session, called: str) -> Optional[PhoneNumber]:
     parsed = normalise_phone(called)
     candidate = parsed.e164 or called
     return db.query(PhoneNumber).filter(PhoneNumber.phone_number == candidate).one_or_none()
-
-
-@router.post("/voice/outbound")
-async def outbound_voice(
-    request: Request,
-    db: DbSession,
-    x_twilio_signature: Annotated[Optional[str], Header()] = None,
-) -> Response:
-    """TwiML for a call started from the browser softphone.
-
-    Replaces the endpoint that took an unauthenticated ``To`` and interpolated
-    it into a ``<Dial><Number>`` element. Here the destination is validated as
-    E.164 or as one of our own agent identities, and the caller ID must be a
-    number this organisation actually owns.
-    """
-    form = dict(await request.form())
-    webhook_auth.verify_twilio(
-        url=_canonical_url(request), form_params=form, signature=x_twilio_signature
-    )
-
-    destination = str(form.get("To") or "").strip()
-    caller_id = str(form.get("CallerId") or "").strip()
-
-    number = (
-        db.query(PhoneNumber).filter(PhoneNumber.phone_number == caller_id).one_or_none()
-        if caller_id
-        else None
-    )
-    if number is None or number.status.value != "active":
-        logger.warning("outbound_voice_rejected reason=caller_id_not_owned")
-        return _twiml(
-            VoiceResponse()
-            .say("That caller ID is not available. Contact your administrator.")
-            .hangup()
-        )
-
-    response = VoiceResponse()
-    if destination.startswith("client:"):
-        response.dial_client(destination.removeprefix("client:"), caller_id=caller_id)
-    else:
-        # Raises for anything that is not a valid E.164 number, so the injection
-        # payload that closed the element is rejected outright.
-        response.dial_number(
-            destination,
-            caller_id=caller_id,
-            status_callback=call_service.callback_url("/api/v1/webhooks/voice/status"),
-        )
-    return _twiml(response)
 
 
 @router.post("/voice/status")
@@ -352,27 +315,72 @@ async def voice_status(
     if call is None:
         return ACKNOWLEDGED
 
-    from app.providers.base import CallSnapshot
-    from app.models.enums import CallStatus
-
-    status_text = str(form.get("CallStatus") or "").lower()
-    duration = form.get("CallDuration")
     call_service.apply_snapshot(
         db,
         call=call,
-        snapshot=CallSnapshot(
-            provider_call_id=call_sid,
-            status=(
-                CallStatus.COMPLETED
-                if status_text in {"completed", "busy", "no-answer", "failed", "canceled"}
-                else CallStatus.IN_PROGRESS
-            ),
-            ended_reason=status_text or None,
-            duration_seconds=int(duration) if duration and str(duration).isdigit() else None,
+        snapshot=human_calls.snapshot_from_twilio(
+            call_sid=call_sid,
+            status=str(form.get("CallStatus") or ""),
+            duration=form.get("CallDuration"),
+            ended_reason=human_calls.agent_outcome(call),
             raw=form,
         ),
     )
     db.commit()
+    return ACKNOWLEDGED
+
+
+# ============================================================ human calls
+async def _human_call(request: Request, db: Session, call_id: int, signature: Optional[str]) -> tuple[Call, dict]:
+    """A Twilio-signed request about one of our human calls."""
+    form = dict(await request.form())
+    webhook_auth.verify_twilio(url=_canonical_url(request), form_params=form, signature=signature)
+    call = db.get(Call, call_id)
+    if call is None or call.kind is not CallKind.HUMAN or call.provider is not Provider.TWILIO:
+        raise AuthenticationError("This request could not be verified.")
+    return call, form
+
+
+@router.post("/voice/human/{call_id}/accept")
+async def human_call_accept(
+    call_id: int,
+    request: Request,
+    db: DbSession,
+    x_twilio_signature: Annotated[Optional[str], Header()] = None,
+) -> Response:
+    """The staff member's device answered: bridge, or record the refusal."""
+    call, form = await _human_call(request, db, call_id, x_twilio_signature)
+    response = await human_calls.accept(db, call=call, digits=str(form.get("Digits") or ""))
+    db.commit()
+    return _twiml(response)
+
+
+@router.post("/voice/human/{call_id}/agent-status")
+async def human_call_agent_status(
+    call_id: int,
+    request: Request,
+    db: DbSession,
+    x_twilio_signature: Annotated[Optional[str], Header()] = None,
+) -> dict:
+    """Progress of the staff member's own leg."""
+    call, form = await _human_call(request, db, call_id, x_twilio_signature)
+    await human_calls.agent_leg_ended(db, call=call, status=str(form.get("CallStatus") or ""))
+    db.commit()
+    return ACKNOWLEDGED
+
+
+@router.post("/voice/human/{call_id}/recording")
+async def human_call_recording(
+    call_id: int,
+    request: Request,
+    db: DbSession,
+    x_twilio_signature: Annotated[Optional[str], Header()] = None,
+) -> dict:
+    """The carrier finished the bridge's recording."""
+    call, form = await _human_call(request, db, call_id, x_twilio_signature)
+    if str(form.get("RecordingStatus") or "completed").lower() == "completed":
+        human_calls.record_recording(db, call=call, recording_url=str(form.get("RecordingUrl") or ""))
+        db.commit()
     return ACKNOWLEDGED
 
 

@@ -216,6 +216,7 @@ def select_caller_id(
     provider: Optional[Provider] = None,
     destination: str,
     bridged_only: bool = False,
+    for_user_id: Optional[int] = None,
 ) -> Optional[PhoneNumber]:
     """Choose which of the tenant's numbers to call from.
 
@@ -232,6 +233,11 @@ def select_caller_id(
     engine has been taught to dial through a bought-in trunk, whichever carrier
     sold it — which is what makes rotation possible on an engine that addresses
     numbers by its own identifier.
+
+    ``for_user_id`` is a person making a call themselves: their own assigned
+    numbers join the pool and rank first, because a customer who calls that
+    number back reaches them — the opposite of why a person's number is kept
+    out of the AI pool.
     """
     destination_country = _country_of(destination)
 
@@ -247,6 +253,7 @@ def select_caller_id(
         or_(
             PhoneNumber.assignment_type == NumberAssignment.AI.value,
             PhoneNumber.assigned_to_user_id.is_(None),
+            *([PhoneNumber.assigned_to_user_id == for_user_id] if for_user_id is not None else []),
         ),
         or_(
             PhoneNumber.health_score.is_(None),
@@ -267,11 +274,13 @@ def select_caller_id(
     last_used = _last_used_at(db, [number.id for number in candidates])
 
     def rank(number: PhoneNumber) -> tuple:
+        own = 0 if (for_user_id is not None and number.assigned_to_user_id == for_user_id) else 1
         local_match = 0 if (destination_country and number.country == destination_country) else 1
         # None sorts as 60: unproven, below a measured healthy number and above
         # a measured poor one.
         health = number.health_score if number.health_score is not None else 60
         return (
+            own,
             local_match,
             -health,
             last_used.get(number.id) or datetime.min.replace(tzinfo=timezone.utc),

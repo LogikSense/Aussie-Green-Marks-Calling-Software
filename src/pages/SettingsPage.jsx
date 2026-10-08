@@ -5,6 +5,7 @@ import {
   auth as authApi,
   settings as settingsApi,
   suppressions as suppressionsApi,
+  telephony as telephonyApi,
 } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
@@ -32,6 +33,7 @@ import {
 } from '../components/ui';
 import {
   ROLE_LABELS,
+  USER_DEVICE_LABELS,
   formatDateTime,
   formatNumber,
   formatPhone,
@@ -144,6 +146,8 @@ export default function SettingsPage() {
           </div>
         </Card>
       )}
+
+      <MyDeviceCard />
 
       <Card>
         <CardHeader
@@ -1020,5 +1024,131 @@ export function SuppressionsPage() {
         )}
       </Card>
     </>
+  );
+}
+
+
+// ============================================================ my device
+/**
+ * How the platform reaches *you* for a call you make or take yourself.
+ *
+ * Every role edits this — it is the person's own, not the organisation's —
+ * so it has its own save rather than the administrator-only page save. The
+ * customer never sees the number or the address entered here.
+ */
+function MyDeviceCard() {
+  const { user, refreshUser } = useAuth();
+  const [form, setForm] = useState({
+    device: user?.device || 'browser',
+    phone: user?.phone_e164 || '',
+    sip_uri: user?.sip_uri || '',
+  });
+  const [saved, setSaved] = useState(false);
+
+  const save = useMutation(
+    () =>
+      authApi.updateMe({
+        device: form.device,
+        phone: form.phone,
+        sip_uri: form.sip_uri,
+      }),
+    {
+      onSuccess: async () => {
+        setSaved(true);
+        await refreshUser?.();
+        setTimeout(() => setSaved(false), 3000);
+      },
+    },
+  );
+  const test = useMutation(() => telephonyApi.testDevice());
+
+  const needsPhone = form.device === 'phone';
+  const needsSip = form.device === 'sip';
+  const complete =
+    (form.device === 'browser') || (needsPhone && form.phone.trim()) || (needsSip && form.sip_uri.trim());
+
+  return (
+    <Card>
+      <CardHeader
+        title="Talk through my mobile or desk phone (optional)"
+        description="By default you talk through this browser and nothing needs setting up. If you would rather be on your own mobile or desk phone, save it here and the platform rings it to put you on the line. It is never shown to customers: they are always rung from a purchased business number."
+        actions={
+          <Button
+            size="sm"
+            isPending={save.isPending}
+            disabled={!complete}
+            onClick={() => save.mutate().catch(() => {})}
+          >
+            {saved ? <Check className="h-4 w-4" aria-hidden /> : null}
+            {saved ? 'Saved' : 'Save my device'}
+          </Button>
+        }
+      />
+      <div className="grid gap-4 p-6 sm:grid-cols-3">
+        <Field label="Ring me on by default">
+          <Select
+            value={form.device}
+            onChange={(event) => setForm({ ...form, device: event.target.value })}
+            aria-label="Ring me on by default"
+          >
+            {Object.entries(USER_DEVICE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field
+          label="My personal mobile"
+          hint={needsPhone ? 'The phone that rings for you. Required for this device.' : 'The phone that rings for you when you choose it on the Dialer.'}
+        >
+          <Input
+            value={form.phone}
+            placeholder="+61 4xx xxx xxx"
+            onChange={(event) => setForm({ ...form, phone: event.target.value })}
+            aria-label="My personal mobile"
+          />
+        </Field>
+        <Field
+          label="Desk phone SIP address"
+          hint={needsSip ? 'Required for this device.' : 'An extension on your PBX, e.g. sip:2001@pbx.example.com'}
+        >
+          <Input
+            value={form.sip_uri}
+            placeholder="sip:2001@pbx.example.com"
+            onChange={(event) => setForm({ ...form, sip_uri: event.target.value })}
+            aria-label="Desk phone SIP address"
+          />
+        </Field>
+        <div className="sm:col-span-3 space-y-2">
+          <ErrorState error={save.error || test.error} />
+          {form.device !== 'browser' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                isPending={test.isPending}
+                disabled={!complete || save.isPending}
+                onClick={() => test.mutate().catch(() => {})}
+              >
+                Ring me now
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Rings the saved device with a spoken confirmation. Save first if you changed it.
+              </span>
+              {test.data?.message && (
+                <span className="text-xs text-emerald-600 dark:text-emerald-400">{test.data.message}</span>
+              )}
+            </div>
+          )}
+          {form.device === 'browser' && (
+            <p className="text-xs text-muted-foreground">
+              The browser softphone shows <span className="font-medium">Ready</span> on the Dialer when it
+              is registered. Keep that page open to take calls.
+            </p>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }

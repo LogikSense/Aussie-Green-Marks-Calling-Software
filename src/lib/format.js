@@ -303,8 +303,21 @@ export const CALL_DIRECTION_LABELS = {
 
 export const INBOUND_POLICY_LABELS = {
   ai: 'AI agent answers',
-  person: 'Rings the assigned person',
+  person: 'Rings the assigned person on their device',
   none: 'Not in service',
+};
+
+/** Who spoke for the organisation on a call. */
+export const CALL_KIND_LABELS = {
+  ai: 'AI',
+  human: 'Human',
+};
+
+/** How the platform reaches a person for a call they make or take themselves. */
+export const USER_DEVICE_LABELS = {
+  browser: 'This browser',
+  phone: 'My phone',
+  sip: 'My desk phone',
 };
 
 /** Vendors are proper nouns; the API sends their slugs. */
