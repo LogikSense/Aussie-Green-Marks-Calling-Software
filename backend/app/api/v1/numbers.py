@@ -42,6 +42,7 @@ from app.schemas.models import (
     RotationResultOut,
 )
 from app.services import (
+    processes as process_service,
     carriers as carrier_service,
     numbers as number_service,
     reputation,
@@ -331,7 +332,10 @@ async def set_inbound_policy(
     and the wiring cannot disagree.
     """
     number = scope.get(PhoneNumber, number_id, label="Number")
+    if data.process_id is not None:
+        process_service.get(scope.db, scope.tenant_id, data.process_id)
     number_service.set_inbound_policy(scope.db, number=number, policy=data.policy)
+    number.process_id = data.process_id if data.policy is NumberInboundPolicy.AI else None
     if (
         data.policy is NumberInboundPolicy.AI
         and number.voice_engine_number_id

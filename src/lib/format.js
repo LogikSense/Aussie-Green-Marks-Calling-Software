@@ -333,3 +333,27 @@ export function labelFor(map, value, fallback = EM_DASH) {
   if (!value) return fallback;
   return map[value] || String(value).replace(/_/g, ' ');
 }
+
+/** Kinds of answer a call process captures. */
+export const CAPTURE_FIELD_TYPE_LABELS = {
+  text: 'Text',
+  number: 'Number',
+  yes_no: 'Yes / no',
+  date: 'Date',
+  choice: 'One of a list',
+};
+
+/** Where a process's Vapi assistant stands. */
+export const VAPI_SYNC_LABELS = {
+  synced: 'In Vapi',
+  not_synced: 'Not in Vapi',
+  error: 'Vapi sync failed',
+  changed_in_vapi: 'Changed in Vapi',
+};
+
+export const VAPI_SYNC_TONES = {
+  synced: 'positive',
+  not_synced: 'neutral',
+  error: 'critical',
+  changed_in_vapi: 'caution',
+};

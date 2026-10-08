@@ -128,6 +128,12 @@ class AgentSpec:
     voice: Optional[VoiceSpec] = None
     #: Where the agent may hand the call to a person. None means it may not.
     handoff: Optional[HandoffSpec] = None
+    #: The answers to capture, ``[{key, label, type, options, description}]``.
+    #: An engine that captures through its hosted assistant ignores this; one
+    #: that runs the agent inline asks for them at the end of the call.
+    capture: tuple[Mapping[str, Any], ...] = ()
+    #: The call process this agent was built from, if any.
+    process_id: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,9 @@ class CallSnapshot:
     sentiment_label: Optional[str] = None
     #: Provider-reported cost in its own currency, when it reports one.
     provider_cost: Optional[float] = None
+    #: What the agent captured for the process's fields, as the engine
+    #: reported it; normalised against the field types before it is stored.
+    answers: Optional[Mapping[str, Any]] = None
     raw: Mapping[str, Any] = field(default_factory=dict)
 
 

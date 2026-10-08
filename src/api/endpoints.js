@@ -86,7 +86,8 @@ export const numbers = {
   sync: (provider) => api.post('/numbers/sync', undefined, { query: { provider } }),
   connect: (id) => api.post(`/numbers/${id}/connect`),
   assign: (id, payload) => api.post(`/numbers/${id}/assign`, payload),
-  setInbound: (id, policy) => api.post(`/numbers/${id}/inbound`, { policy }),
+  setInbound: (id, policy, processId = null) =>
+    api.post(`/numbers/${id}/inbound`, { policy, process_id: processId }),
   setSpare: (id, isSpare) => api.post(`/numbers/${id}/spare`, undefined, { query: { is_spare: isSpare } }),
   reportComplaint: (id, note) => api.post(`/numbers/${id}/complaint`, { note }),
   refreshAttestation: (id) => api.post(`/numbers/${id}/attestation`),
@@ -170,6 +171,16 @@ export const voices = {
   /** The catalogue, narrowed by the engine the campaign will dial through. */
   list: (query, options) => api.get('/voices', { ...options, query }),
   models: (options) => api.get('/voices/models', options),
+};
+
+export const processes = {
+  list: (options) => api.get('/processes', options),
+  variables: (options) => api.get('/processes/variables', options),
+  get: (id, options) => api.get(`/processes/${id}`, options),
+  create: (payload) => api.post('/processes', payload),
+  update: (id, payload) => api.put(`/processes/${id}`, payload),
+  sync: (id) => api.post(`/processes/${id}/sync`),
+  remove: (id) => api.delete(`/processes/${id}`),
 };
 
 export const telephony = {

@@ -187,3 +187,21 @@ def configured_voice_providers(db: Session, tenant_id: int) -> list[Provider]:
     if settings.signalwire_configured:
         available.append(Provider.SIGNALWIRE)
     return available
+
+
+def strictest_voice_engine(db: Session, tenant_id: int, fallback: Optional[Provider] = None) -> Provider:
+    """The engine a definition shared across engines must satisfy.
+
+    The organisation default and every call process can run on any engine the
+    organisation dials with, so a voice or hand-off in them is checked against
+    the least capable one; otherwise switching engines would silently inherit
+    something the new engine cannot do.
+    """
+    engines = configured_voice_providers(db, tenant_id) or [fallback or Provider.SIGNALWIRE]
+    return min(
+        engines,
+        key=lambda engine: (
+            bool(VOICE_ENGINES[engine].supports_custom_voices),
+            bool(VOICE_ENGINES[engine].supports_warm_handoff),
+        ),
+    )

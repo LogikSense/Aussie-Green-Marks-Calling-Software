@@ -87,9 +87,35 @@ def fields_for(schema: type[BaseModel], *, prefix: str = "", depth: int = 0) -> 
     return out
 
 
-def catalogue() -> list[dict]:
-    """Every event, with the fields a rule may test and the actions that fit."""
+#: How a call process's answer types read in the rules field list.
+_ANSWER_FIELD_TYPES = {"yes_no": "boolean", "number": "number"}
+
+
+def answer_fields(db: Session, tenant_id: int) -> list[dict]:
+    """The answers this organisation's processes capture, as rule fields.
+
+    A field of the same key in several processes is listed once: a rule on
+    ``answers.promised_to_pay`` applies to whichever process captured it.
+    """
+    from app.models.calling import CallProcess
+
+    seen: dict[str, dict] = {}
+    for fields in db.execute(select(CallProcess.capture_fields).where(CallProcess.tenant_id == tenant_id)).scalars():
+        for item in fields or []:
+            path = f"answers.{item['key']}"
+            seen.setdefault(path, {"path": path, "type": _ANSWER_FIELD_TYPES.get(item.get("type"), "string")})
+    return sorted(seen.values(), key=lambda field: field["path"])
+
+
+def catalogue(db: Optional[Session] = None, tenant_id: Optional[int] = None) -> list[dict]:
+    """Every event, with the fields a rule may test and the actions that fit.
+
+    With an organisation, a completed call also offers the answers its call
+    processes capture, so a rule can act on what the customer said.
+    """
     from app.services.events import EVENT_CONTACT_FIELD, EVENT_DATA_SCHEMAS, EVENT_DESCRIPTIONS
+
+    answers = answer_fields(db, tenant_id) if db is not None and tenant_id is not None else []
 
     items = []
     for event in WebhookEvent:
@@ -103,7 +129,8 @@ def catalogue() -> list[dict]:
             {
                 "event": event,
                 "description": EVENT_DESCRIPTIONS[event],
-                "fields": fields_for(schema) if schema else [],
+                "fields": (fields_for(schema) if schema else [])
+                + (answers if event is WebhookEvent.CALL_COMPLETED else []),
                 "actions": actions,
             }
         )

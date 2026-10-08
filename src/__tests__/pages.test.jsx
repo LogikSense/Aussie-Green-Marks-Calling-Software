@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 vi.mock('../api/endpoints', () => ({
+  processes: { list: vi.fn().mockResolvedValue([]), get: vi.fn(), variables: vi.fn().mockResolvedValue([]) },
   auth: { me: vi.fn(), updateMe: vi.fn(), listUsers: vi.fn() },
   contacts: { list: vi.fn(), get: vi.fn(), create: vi.fn(), import: vi.fn(), remove: vi.fn() },
   suppressions: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },

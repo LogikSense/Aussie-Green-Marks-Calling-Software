@@ -33,6 +33,7 @@ from app.schemas.models import (
     VoiceSettings,
 )
 from app.services import (
+    processes as process_service,
     campaign_leads,
     events,
     handoffs as handoff_service,
@@ -139,11 +140,14 @@ async def create_campaign(
 
     voice = await _checked_voice(scope, data.provider, data.voice_settings)
     handoff = _checked_handoff(data.provider, data.handoff_settings)
+    if data.process_id is not None:
+        process_service.get(scope.db, scope.tenant_id, data.process_id)
 
     campaign = Campaign(
         name=data.name.strip(),
         description=data.description,
         provider=data.provider,
+        process_id=data.process_id,
         voice_agent_id=data.voice_agent_id,
         agent_prompt=data.agent_prompt,
         status=CampaignStatus.DRAFT,
@@ -181,6 +185,12 @@ async def update_campaign(
             scope, campaign.provider, data.voice_settings
         )
         campaign.voice_settings = payload.pop("voice_settings")
+
+    if "process_id" in payload:
+        process_id = payload.pop("process_id")
+        if process_id is not None:
+            process_service.get(scope.db, scope.tenant_id, process_id)
+        campaign.process_id = process_id
 
     handoff_changed = "handoff_settings" in payload
     if handoff_changed:
@@ -238,10 +248,19 @@ def start_campaign(campaign_id: int, scope: SupervisorScope) -> CampaignOut:
             "This campaign has no contacts left to call. Add leads before starting it."
         )
 
-    if not campaign.voice_agent_id and not (campaign.agent_prompt or "").strip():
-        raise ConflictError(
-            "This campaign has no agent. Choose an assistant or write a prompt first."
-        )
+    process = (
+        process_service.get(scope.db, scope.tenant_id, campaign.process_id)
+        if campaign.process_id is not None
+        else None
+    )
+    if process is None and not campaign.voice_agent_id and not (campaign.agent_prompt or "").strip():
+        process = process_service.default_for(scope.db, scope.tenant_id)
+        if process is None:
+            raise ConflictError(
+                "This campaign has no call process. Choose one for it, or set a default under Settings."
+            )
+    if process is not None:
+        process_service.require_ready(process, campaign.provider)
     if campaign.created_by_user_id is None:
         raise ConflictError("This campaign has no owner to bill. Reassign it first.")
 

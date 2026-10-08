@@ -171,9 +171,9 @@ export function Select({ className, children, ...props }) {
   );
 }
 
-export function Textarea({ className, ...props }) {
-  return <textarea className={cn(inputClass, 'min-h-[96px]', className)} {...props} />;
-}
+export const Textarea = React.forwardRef(function Textarea({ className, ...props }, ref) {
+  return <textarea ref={ref} className={cn(inputClass, 'min-h-[96px]', className)} {...props} />;
+});
 
 export function Toggle({ checked, onChange, label, description, disabled }) {
   return (

@@ -34,6 +34,7 @@ const BillingPage = lazy(() => import('./pages/BillingPage'));
 const DialerPage = lazy(() => import('./pages/DialerPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const AutomationsPage = lazy(() => import('./pages/AutomationsPage'));
+const ProcessesPage = lazy(() => import('./pages/ProcessesPage'));
 const ApiKeysPage = lazy(() =>
   import('./pages/SettingsPage').then((module) => ({ default: module.ApiKeysPage })),
 );
@@ -148,6 +149,7 @@ export default function App() {
                       <Route path="calls" element={<CallsPage />} />
                       <Route path="calls/:callId" element={<CallDetailPage />} />
                       <Route path="dialer" element={<DialerPage />} />
+                      <Route path="processes" element={<ProcessesPage />} />
 
                       <Route path="numbers" element={<NumbersPage />} />
                       <Route path="inbox" element={<InboxPage />} />

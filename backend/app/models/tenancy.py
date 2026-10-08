@@ -164,6 +164,11 @@ class TenantSettings(TimestampMixin, Base):
     low_balance_threshold: Mapped[Decimal] = mapped_column(
         Money, default=Decimal("0"), server_default="0", nullable=False
     )
+    #: The process used wherever none is chosen: a single AI call, an inbound
+    #: number without its own, a campaign without its own.
+    default_process_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("call_processes.id", ondelete="RESTRICT", use_alter=True), nullable=True
+    )
 
     # Caller-ID reputation policy
     auto_rotation_enabled: Mapped[bool] = mapped_column(

@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { LeadProgressBar } from '../components/charts';
 import VoicePicker from '../components/voice/VoicePicker';
 import HandoffEditor, { handoffComplete, handoffPayload } from '../components/handoff/HandoffEditor';
+import ProcessSelect from '../components/processes/ProcessSelect';
 import {
   Badge,
   Button,
@@ -292,8 +293,15 @@ export function CampaignDetailPage() {
 
       {hasRole('supervisor') && (
         <>
-          <CampaignVoiceCard campaign={data} onSaved={campaign.refetch} />
-          <CampaignHandoffCard campaign={data} onSaved={campaign.refetch} />
+          <CampaignProcessCard campaign={data} onSaved={campaign.refetch} />
+          {/* Campaigns set up before call processes keep their own voice and
+              hand-offs editable until they are moved to a process. */}
+          {!data.process_id && (data.voice_settings || data.handoff_settings || data.agent_prompt || data.voice_agent_id) && (
+            <>
+              <CampaignVoiceCard campaign={data} onSaved={campaign.refetch} />
+              <CampaignHandoffCard campaign={data} onSaved={campaign.refetch} />
+            </>
+          )}
         </>
       )}
 
@@ -427,6 +435,52 @@ export function CampaignDetailPage() {
  * dialer refuses rather than guessing who to charge. Campaigns carried over
  * from the old schema have none, because it had no such column.
  */
+function CampaignProcessCard({ campaign, onSaved }) {
+  const { hasRole } = useAuth();
+  const [draft, setDraft] = useState(campaign.process_id ?? null);
+  const changed = draft !== (campaign.process_id ?? null);
+  const save = useMutation(() => campaignsApi.update(campaign.id, { process_id: draft }), { onSuccess: onSaved });
+
+  return (
+    <Card>
+      <CardHeader
+        title="Call process"
+        description="What the agent says and what it must find out on this campaign's calls. Applies to calls placed from now on."
+        actions={
+          changed && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDraft(campaign.process_id ?? null)}>
+                Reset
+              </Button>
+              <Button size="sm" isPending={save.isPending} onClick={() => save.mutate().catch(() => {})}>
+                Save process
+              </Button>
+            </>
+          )
+        }
+      />
+      <div className="space-y-3 p-5">
+        <ErrorState error={save.error} />
+        <ProcessSelect
+          value={draft}
+          disabled={!hasRole('supervisor')}
+          emptyLabel={
+            campaign.agent_prompt || campaign.voice_agent_id
+              ? 'Its own instructions (set up before call processes)'
+              : 'Use the default process'
+          }
+          onChange={setDraft}
+        />
+        {campaign.process_id && (
+          <Link to="/processes" className="text-xs font-medium underline">
+            Edit call processes
+          </Link>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function CampaignVoiceCard({ campaign, onSaved }) {
   // Held locally while it is being edited, so moving a slider does not save on
   // every frame; the campaign's stored value is what it resets to.
@@ -633,10 +687,7 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
     name: '',
     description: '',
     provider: '',
-    agent_prompt: '',
-    voice_agent_id: '',
-    voice_settings: null,
-    handoff_settings: null,
+    process_id: null,
     max_concurrent_calls: 5,
     calls_per_minute: 20,
     max_attempts: 3,
@@ -648,9 +699,6 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
 
   const available = settings.data?.available_voice_providers || [];
   const provider = form.provider || available[0] || '';
-  const engines = useQuery(({ signal }) => settingsApi.engines({ signal }), { enabled: open });
-  const engine = (engines.data || []).find((item) => item.provider === provider);
-
   const { mutate, isPending, error } = useMutation(
     () =>
       campaignsApi.create({
@@ -659,13 +707,8 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
         calling_window_start: `${form.calling_window_start}:00`,
         calling_window_end: `${form.calling_window_end}:00`,
         description: form.description || undefined,
-        agent_prompt: form.agent_prompt || undefined,
-        voice_agent_id: form.voice_agent_id || undefined,
-        // Omitted rather than sent as null, so a campaign with no voice of its
-        // own inherits the organisation's default.
-        voice_settings: form.voice_settings?.voice_id ? form.voice_settings : undefined,
-        // Omitted rather than null, so the organisation default applies.
-        handoff_settings: handoffPayload(form.handoff_settings) || undefined,
+        // Omitted rather than null, so the organisation's default process applies.
+        process_id: form.process_id ?? undefined,
       }),
     {
       onSuccess: (campaign) => {
@@ -749,49 +792,14 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
           </Select>
         </Field>
 
-        {provider === 'vapi' ? (
-          <Field
-            label="Assistant ID"
-            hint="Leave blank to use the assistant configured under Settings."
-          >
-            <Input
-              value={form.voice_agent_id}
-              onChange={(event) => setForm({ ...form, voice_agent_id: event.target.value })}
-            />
-          </Field>
-        ) : (
-          <Field
-            label="Agent instructions"
-            hint="What the agent should say and do. Leave blank to use your organisation's default prompt."
-          >
-            <Textarea
-              value={form.agent_prompt}
-              placeholder="You are booking solar audits for…"
-              onChange={(event) => setForm({ ...form, agent_prompt: event.target.value })}
-            />
-          </Field>
-        )}
-
         <Field
-          label="Voice"
-          hint="How the agent sounds. Leave unset to use your organisation's default voice."
+          label="Call process"
+          hint="What the agent says and what it must find out. Manage processes under Call processes."
         >
-          <VoicePicker
-            provider={provider}
-            value={form.voice_settings}
-            onChange={(voice) => setForm({ ...form, voice_settings: voice })}
-          />
-        </Field>
-
-        <Field
-          label="Hand off to a person"
-          hint="Where the agent may transfer the call. Leave empty to use your organisation's defaults."
-        >
-          <HandoffEditor
-            provider={provider}
-            supportsWarm={engine ? engine.supports_warm_handoff : true}
-            value={form.handoff_settings}
-            onChange={(handoff) => setForm({ ...form, handoff_settings: handoff })}
+          <ProcessSelect
+            value={form.process_id}
+            emptyLabel="Use the default process"
+            onChange={(process_id) => setForm({ ...form, process_id })}
           />
         </Field>
 

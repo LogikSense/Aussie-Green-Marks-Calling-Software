@@ -24,7 +24,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional, Sequence
+from typing import Mapping, Any, Iterable, Optional, Sequence
 
 from sqlalchemy import func, select
 from sqlalchemy import func, literal, select, union_all
@@ -106,6 +106,34 @@ class ImportReport:
 # ------------------------------------------------------------------- parsing
 def _normalise_header(header: str) -> str:
     return re.sub(r"[^a-z0-9 ]", "", (header or "").strip().lower())
+
+
+_ATTRIBUTE_KEY = re.compile(r"[^a-z0-9_]+")
+
+
+def attribute_key(header: str) -> str:
+    """A column name as a stored contact detail and script placeholder:
+    ``Due date`` becomes ``due_date``."""
+    return _ATTRIBUTE_KEY.sub("_", (header or "").strip().lower()).strip("_")[:60]
+
+
+def extra_details(row: Mapping[str, Any], mapping: Mapping[str, str]) -> dict[str, str]:
+    """The columns of a row that are not one of the known fields.
+
+    Kept rather than discarded: an amount owed or an installation date is
+    exactly what a call script needs to say, and it can only be used if it was
+    stored when the contact was imported.
+    """
+    mapped = set(mapping.values())
+    extras: dict[str, str] = {}
+    for header, value in row.items():
+        if header in mapped or value is None:
+            continue
+        text = str(value).strip()
+        key = attribute_key(str(header))
+        if key and text:
+            extras[key] = text[:500]
+    return extras
 
 
 def map_columns(headers: Sequence[str]) -> dict[str, str]:
@@ -298,6 +326,7 @@ def import_rows(
                     email=_value(row, mapping, "email")[:255] or None,
                     address=_value(row, mapping, "address") or None,
                     timezone=_value(row, mapping, "timezone") or None,
+                    attributes=extra_details(row, mapping) or None,
                     source=source,
                     status="new",
                 )
@@ -313,6 +342,8 @@ def import_rows(
             existing.email = _value(row, mapping, "email")[:255] or existing.email
             existing.address = _value(row, mapping, "address") or existing.address
             existing.timezone = _value(row, mapping, "timezone") or existing.timezone
+            if extras := extra_details(row, mapping):
+                existing.attributes = {**(existing.attributes or {}), **extras}
             report.updated += 1
 
         # Flush periodically so a very large import does not accumulate the

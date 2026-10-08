@@ -22,6 +22,7 @@ from app.core.security import decrypt_secret, encrypt_secret, mask_secret
 from app.models.enums import Provider, WebhookDeliveryStatus, WebhookEvent
 from app.models.tenancy import TenantSettings, WebhookDelivery
 from app.providers.registry import (
+    strictest_voice_engine,
     VOICE_ENGINES,
     configured_number_providers,
     configured_voice_providers,
@@ -39,6 +40,7 @@ from app.schemas.models import (
     WebhookTestOut,
 )
 from app.services import (
+    processes as process_service,
     calls as call_service,
     carriers as carrier_service,
     chatwoot as chatwoot_service,
@@ -79,6 +81,7 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         webhook_events=[WebhookEvent(item) for item in row.webhook_events] if row.webhook_events is not None else None,
         webhook_secret_set=bool(decrypt_secret(row.webhook_secret)),
         low_balance_threshold=row.low_balance_threshold or Decimal("0"),
+        default_process_id=row.default_process_id,
         vapi_api_key_masked=mask_secret(decrypt_secret(row.vapi_api_key)),
         elevenlabs_api_key_masked=mask_secret(decrypt_secret(row.elevenlabs_api_key)),
         crazytel_api_key_masked=mask_secret(decrypt_secret(row.crazytel_api_key)),
@@ -117,22 +120,10 @@ async def _checked_default_voice(
 
 
 def _strictest_engine(scope: AdminScope, row: TenantSettings) -> Provider:
-    """The engine an organisation-wide default must satisfy.
-
-    A default has to be usable by every engine the organisation dials with, so
-    it is checked against the least capable one — otherwise switching a
-    campaign between engines would silently inherit something the new engine
-    cannot do.
-    """
-    engines = configured_voice_providers(scope.db, scope.tenant_id) or [
-        Provider(row.voice_ai_provider) if row.voice_ai_provider else Provider.SIGNALWIRE
-    ]
-    return min(
-        engines,
-        key=lambda engine: (
-            voice_service.supports_custom_voices(engine),
-            handoff_service.supports_warm_handoff(engine),
-        ),
+    return strictest_voice_engine(
+        scope.db,
+        scope.tenant_id,
+        Provider(row.voice_ai_provider) if row.voice_ai_provider else None,
     )
 
 
@@ -215,6 +206,14 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         scope.db.flush()
         await handoff_service.sync_engine_for_tenant(scope.db, scope.tenant_id)
 
+    default_changed = False
+    if "default_process_id" in payload:
+        process_id = payload.pop("default_process_id")
+        if process_id is not None:
+            process_service.get(scope.db, scope.tenant_id, process_id)
+        default_changed = process_id != row.default_process_id
+        row.default_process_id = process_id
+
     if "webhook_events" in payload:
         chosen = payload.pop("webhook_events")
         row.webhook_events = [item.value for item in chosen] if chosen is not None else None
@@ -236,6 +235,10 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
             setattr(row, field, value)
 
     scope.commit()
+    if default_changed:
+        # Numbers without a process of their own answer with the default.
+        await carrier_service.repoint_inbound_assistants(scope.db, tenant_id=scope.tenant_id)
+        scope.commit()
     logger.info("settings_updated tenant_id=%s fields=%s", scope.tenant_id, sorted(data.model_dump(exclude_unset=True)))
     return _to_out(scope, row)
 

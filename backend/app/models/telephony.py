@@ -103,6 +103,11 @@ class PhoneNumber(TimestampMixin, Base):
         server_default=NumberInboundPolicy.AI.value,
         nullable=False,
     )
+    #: The process the AI runs when it answers this number. Null uses the
+    #: organisation's default process.
+    process_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("call_processes.id", ondelete="RESTRICT"), nullable=True
+    )
 
     # --- derived reputation cache (see app.services.reputation) --------------
     health_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
