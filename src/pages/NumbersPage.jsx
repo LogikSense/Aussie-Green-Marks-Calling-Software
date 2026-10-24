@@ -5,6 +5,7 @@ import { cn } from '../lib/utils';
 import { auth as authApi, carriers as carriersApi, numbers as numbersApi } from '../api/endpoints';
 import { useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
+import ProcessSelect from '../components/processes/ProcessSelect';
 import {
   Badge,
   Button,
@@ -546,9 +547,12 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
   const assign = useMutation((payload) => numbersApi.assign(number.id, payload), {
     onSuccess: onChanged,
   });
-  const inbound = useMutation((policy) => numbersApi.setInbound(number.id, policy), {
+  const inbound = useMutation(
+    ({ policy, processId }) => numbersApi.setInbound(number.id, policy, processId ?? null),
+    {
     onSuccess: onChanged,
-  });
+  },
+  );
   const capabilities = useQuery(
     ({ signal }) => numbersApi.capabilities(number?.provider, { signal }),
     { deps: [number?.provider], enabled: Boolean(number) },
@@ -660,7 +664,9 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
             <Select
               value={number.inbound_policy || 'ai'}
               disabled={inbound.isPending || number.status !== 'active'}
-              onChange={(event) => inbound.mutate(event.target.value).catch(() => {})}
+              onChange={(event) =>
+                inbound.mutate({ policy: event.target.value, processId: number.process_id }).catch(() => {})
+              }
               aria-label="Inbound policy"
             >
               <option value="ai" disabled={!aiCanAnswer}>
@@ -673,6 +679,21 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
               </option>
               <option value="none">{INBOUND_POLICY_LABELS.none}</option>
             </Select>
+
+            {(number.inbound_policy || 'ai') === 'ai' && aiCanAnswer && (
+              <>
+                <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  The AI answers with
+                </h3>
+                <ProcessSelect
+                  value={number.process_id ?? null}
+                  disabled={inbound.isPending || number.status !== 'active'}
+                  emptyLabel="The default process"
+                  ariaLabel="Inbound call process"
+                  onChange={(processId) => inbound.mutate({ policy: 'ai', processId }).catch(() => {})}
+                />
+              </>
+            )}
           </section>
         )}
 

@@ -12,6 +12,8 @@ import { useAuth } from '../auth/AuthProvider';
 import CarrierRegistration from '../components/carrier/CarrierRegistration';
 import VoicePicker from '../components/voice/VoicePicker';
 import HandoffEditor, { handoffComplete, handoffPayload } from '../components/handoff/HandoffEditor';
+import ProcessSelect from '../components/processes/ProcessSelect';
+import { strictestEngine } from '../lib/engines';
 import { WebhookDeliveries, WebhookEventPicker } from '../components/settings/WebhooksPanel';
 import {
   Badge,
@@ -75,6 +77,7 @@ export default function SettingsPage() {
         handoff_settings: query.data.handoff_settings || null,
         webhook_events: query.data.webhook_events ?? null,
         low_balance_threshold: query.data.low_balance_threshold ?? '0',
+        default_process_id: query.data.default_process_id ?? null,
       });
     }
   }, [query.data, form]);
@@ -84,9 +87,7 @@ export default function SettingsPage() {
   const [secrets, setSecrets] = useState({});
 
   const engines = useQuery(({ signal }) => settingsApi.engines({ signal }));
-  const strictestEngine = (engines.data || []).find(
-    (item) => (query.data?.available_voice_providers || []).includes(item.provider) && !item.supports_warm_handoff,
-  );
+  const strictest = strictestEngine(engines.data, query.data?.available_voice_providers);
 
   const save = useMutation(
     () => settingsApi.update({ ...form, ...secrets, handoff_settings: handoffPayload(form.handoff_settings) }),
@@ -176,16 +177,32 @@ export default function SettingsPage() {
           </Field>
 
           <Field
-            label="Default agent instructions"
-            hint="Used by campaigns that do not set their own. Contact details are passed to the agent as variables, never pasted into this text."
+            label="Default call process"
+            hint="Used by single AI calls, inbound numbers and campaigns that do not choose their own. Create and edit processes under Call processes."
           >
-            <Textarea
+            <ProcessSelect
+              value={form.default_process_id}
               disabled={!canEdit}
-              value={form.ai_agent_prompt}
-              placeholder="You are calling on behalf of…"
-              onChange={(event) => setForm({ ...form, ai_agent_prompt: event.target.value })}
+              emptyLabel="None"
+              ariaLabel="Default call process"
+              onChange={(default_process_id) => setForm({ ...form, default_process_id })}
             />
           </Field>
+
+          {/* Instructions entered before call processes existed. Kept working
+              for an organisation that has not moved to processes yet. */}
+          {!form.default_process_id && form.ai_agent_prompt && (
+            <Field
+              label="Agent instructions (before call processes)"
+              hint="Used only while no default call process is chosen. Move them into a call process to manage everything in one place."
+            >
+              <Textarea
+                disabled={!canEdit}
+                value={form.ai_agent_prompt}
+                onChange={(event) => setForm({ ...form, ai_agent_prompt: event.target.value })}
+              />
+            </Field>
+          )}
 
           <SecretField
             label="Vapi API key"
@@ -196,13 +213,15 @@ export default function SettingsPage() {
           />
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Vapi assistant ID">
-              <Input
-                disabled={!canEdit}
-                value={form.vapi_assistant_id}
-                onChange={(event) => setForm({ ...form, vapi_assistant_id: event.target.value })}
-              />
-            </Field>
+            {!form.default_process_id && form.vapi_assistant_id && (
+              <Field label="Vapi assistant ID (before call processes)" hint="Used only while no default call process is chosen.">
+                <Input
+                  disabled={!canEdit}
+                  value={form.vapi_assistant_id}
+                  onChange={(event) => setForm({ ...form, vapi_assistant_id: event.target.value })}
+                />
+              </Field>
+            )}
             <Field label="Vapi phone number ID">
               <Input
                 disabled={!canEdit}
@@ -295,8 +314,8 @@ export default function SettingsPage() {
         />
         <div className="space-y-4 p-6">
           <HandoffEditor
-            provider={strictestEngine?.provider || form.voice_ai_provider}
-            supportsWarm={!strictestEngine}
+            provider={strictest?.provider || form.voice_ai_provider}
+            supportsWarm={strictest ? strictest.supports_warm_handoff : true}
             value={form.handoff_settings}
             disabled={!canEdit}
             onChange={(handoff) => setForm({ ...form, handoff_settings: handoff })}

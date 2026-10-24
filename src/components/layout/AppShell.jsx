@@ -19,8 +19,7 @@ import {
   UsersRound,
   Settings as SettingsIcon,
   X,
-  Zap,
-} from 'lucide-react';
+  Zap, Workflow } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useTheme } from '../../context/ThemeContext';
 import { cn } from '../../lib/utils';
@@ -45,6 +44,7 @@ const NAV_SECTIONS = [
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
       { to: '/campaigns', label: 'Campaigns', icon: PhoneCall },
+      { to: '/processes', label: 'Call processes', icon: Workflow },
       { to: '/calls', label: 'Call history', icon: BarChart3 },
       { to: '/dialer', label: 'Dialer', icon: PhoneOutgoing },
     ],

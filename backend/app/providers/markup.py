@@ -20,7 +20,7 @@ rejected before it is escaped rather than merely neutralised.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
 from xml.etree import ElementTree as ET
 
 from app.core.errors import ValidationError
@@ -309,6 +309,48 @@ class VoiceResponse:
 
 
 # ------------------------------------------------------------------------ SWML
+#: ``{{name}}`` placeholders, the one syntax the portal teaches.
+_PLACEHOLDER = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+
+
+def swml_placeholders(text: str) -> str:
+    """Rewrite ``{{name}}`` as SWML's ``${vars.name}``.
+
+    Scripts are written once for every engine in Vapi's notation; SignalWire
+    expands variables set with ``set`` as ``${vars.name}``.
+    """
+    return _PLACEHOLDER.sub(lambda match: "${vars." + match.group(1) + "}", text or "")
+
+
+def capture_post_prompt(fields: Sequence[Mapping[str, Any]]) -> str:
+    """The end-of-call instruction that returns the process's answers.
+
+    SignalWire's post-prompt is answered by the model after the call; asking
+    for JSON with named keys and limited values is SignalWire's own guidance
+    for results a system can store.
+    """
+    lines = [
+        "Return JSON only, with no other text. Use exactly these keys:",
+        '- "summary": two or three sentences on the conversation, its outcome and any follow-up.',
+    ]
+    for item in fields:
+        kind = item.get("type")
+        if kind == "yes_no":
+            shape = "true or false"
+        elif kind == "number":
+            shape = "a number"
+        elif kind == "date":
+            shape = "a date as YYYY-MM-DD"
+        elif kind == "choice":
+            shape = "one of: " + ", ".join(f'"{option}"' for option in item.get("options") or [])
+        else:
+            shape = "text"
+        hint = f" {item['description']}" if item.get("description") else ""
+        lines.append(f'- "{item["key"]}": {item["label"]}, {shape}.{hint}')
+    lines.append("Use null for any answer the conversation did not give.")
+    return "\n".join(lines)
+
+
 def swml_ai_agent(
     prompt: str,
     *,
@@ -318,6 +360,8 @@ def swml_ai_agent(
     context: Optional[Mapping[str, Any]] = None,
     voice: Optional["VoiceSpec"] = None,
     handoff: Optional["HandoffSpec"] = None,
+    first_message: Optional[str] = None,
+    capture: Sequence[Mapping[str, Any]] = (),
 ) -> dict:
     """SWML document running SignalWire's native AI agent.
 
@@ -331,12 +375,15 @@ def swml_ai_agent(
         raise ValidationError("The agent has no prompt configured.")
 
     ai: dict[str, Any] = {
-        "prompt": {"text": text},
+        "prompt": {"text": swml_placeholders(text)},
         "post_prompt": {
             "text": (post_prompt_text or "").strip()
+            or (capture_post_prompt(capture) if capture else "")
             or "Summarise the conversation, its outcome, and any follow-up required."
         },
     }
+    if first_message and first_message.strip():
+        ai["params"] = {"static_greeting": swml_placeholders(first_message.strip())}
     if post_prompt_url:
         ai["post_prompt_url"] = _https_url(post_prompt_url)
     if (language := swml_language(voice)) is not None:

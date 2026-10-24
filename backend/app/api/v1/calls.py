@@ -32,6 +32,7 @@ from app.services import (
     contacts as contact_service,
     dialer,
     human_calls,
+    processes as process_service,
     handoffs as handoff_service,
     voices as voice_service,
 )
@@ -289,7 +290,11 @@ async def manual_dial(data: ManualCallRequest, scope: Scope) -> CallDetailOut:
     agent = _resolve_agent(scope, data, settings_row)
     if not agent.agent_id and not agent.prompt:
         raise ValidationError(
-            "No agent is configured. Set an assistant or an agent prompt under Settings."
+            "No agent is configured. Create a call process and choose it, or set a default one under Settings."
+        )
+    if provider is Provider.VAPI and not agent.agent_id:
+        raise ConflictError(
+            "That call process is not in Vapi yet. Open it under Call processes and press Sync to Vapi."
         )
 
     caller_id = None
@@ -315,20 +320,27 @@ async def manual_dial(data: ManualCallRequest, scope: Scope) -> CallDetailOut:
         customer=contact,
         initiated_by_user_id=scope.user_id,
     )
+    call.process_id = agent.process_id
 
     caller_name = (
         contact.full_name
         if contact
         else f"{data.first_name or ''} {data.last_name or ''}".strip() or None
     )
+    variables = process_service.call_variables(contact)
+    if not contact:
+        variables.update(
+            {key: value for key, value in (("first_name", data.first_name), ("last_name", data.last_name)) if value}
+        )
+    if caller_name:
+        variables.setdefault("full_name", caller_name)
+        variables["contact_name"] = caller_name
     await call_service.place_call(
         scope.db,
         call=call,
         # Only the context differs from what was resolved above; rebuilding the
         # spec by hand is how a field added to it later gets silently dropped.
-        agent=replace(
-            agent, context={"contact_name": caller_name} if caller_name else {}
-        ),
+        agent=replace(agent, context=variables),
         billing_user_id=scope.user_id,
         from_number_id_override=(
             (settings_row.vapi_phone_number_id or "").strip() or None
@@ -364,5 +376,9 @@ def _resolve_agent(
     # A manual call belongs to no campaign, so the organisation's agent is the
     # whole answer, with the request's own prompt or assistant on top.
     return dialer.resolve_tenant_agent(
-        scope.db, scope.tenant_id, prompt=data.agent_prompt, agent_id=data.voice_agent_id
+        scope.db,
+        scope.tenant_id,
+        prompt=data.agent_prompt,
+        agent_id=data.voice_agent_id,
+        process_id=data.process_id,
     )

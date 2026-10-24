@@ -24,6 +24,7 @@ import {
 import { useDebounced, useMutation, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import TransferDialog from '../components/calls/TransferDialog';
+import ProcessSelect from '../components/processes/ProcessSelect';
 import {
   Badge,
   Button,
@@ -108,7 +109,7 @@ export default function DialerPage() {
         </Card>
 
         {mode === 'agent' ? (
-          <AgentCallPanel destination={destination} onPlaced={() => setDestination('')} />
+          <AgentCallPanel destination={destination} contactId={contactId} onPlaced={() => setDestination('')} />
         ) : (
           <HumanCallPanel
             destination={destination}
@@ -228,15 +229,19 @@ function Keypad({ value, onChange }) {
 }
 
 // =========================================================== AI agent call
-function AgentCallPanel({ destination, onPlaced }) {
+function AgentCallPanel({ destination, contactId, onPlaced }) {
   const [names, setNames] = useState({ first_name: '', last_name: '' });
+  const [processId, setProcessId] = useState(null);
 
   const dial = useMutation(
     () =>
       callsApi.dial({
         phone: destination,
-        first_name: names.first_name || undefined,
-        last_name: names.last_name || undefined,
+        // A picked contact gives the agent everything known about them.
+        contact_id: contactId || undefined,
+        process_id: processId ?? undefined,
+        first_name: contactId ? undefined : names.first_name || undefined,
+        last_name: contactId ? undefined : names.last_name || undefined,
       }),
     { onSuccess: onPlaced },
   );
@@ -261,6 +266,11 @@ function AgentCallPanel({ destination, onPlaced }) {
           </div>
         )}
 
+        <Field label="Call process" hint="What the agent says and what it must find out.">
+          <ProcessSelect value={processId} emptyLabel="Use the default process" onChange={setProcessId} />
+        </Field>
+
+        {!contactId && (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="First name" hint="Passed to the agent as a variable.">
             <Input
@@ -275,6 +285,7 @@ function AgentCallPanel({ destination, onPlaced }) {
             />
           </Field>
         </div>
+        )}
 
         <Button
           className="w-full"

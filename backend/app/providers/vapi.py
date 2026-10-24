@@ -204,6 +204,66 @@ class VapiProvider:
     async def fetch_assistant(self, assistant_id: str) -> dict:
         return await self._request("GET", f"/assistant/{assistant_id}")
 
+    # ------------------------------------------------- platform-managed agents
+    async def save_assistant(self, body: Mapping[str, Any], *, assistant_id: Optional[str] = None) -> dict:
+        """Create the assistant, or replace its definition when it exists.
+
+        The platform owns these assistants: every save sends the whole
+        definition, so anything changed inside Vapi is put back. A missing
+        assistant (deleted inside Vapi) is recreated rather than failing a
+        save the operator can do nothing about. Returns Vapi's assistant.
+        """
+        if assistant_id:
+            try:
+                return await self._request("PATCH", f"/assistant/{assistant_id}", json=dict(body))
+            except ProviderError as exc:
+                if "recognise" not in exc.message:
+                    raise
+        return await self._request("POST", "/assistant", json=dict(body))
+
+    async def delete_assistant(self, assistant_id: str) -> None:
+        await self._delete_quietly(f"/assistant/{assistant_id}")
+
+    async def save_structured_output(
+        self, *, name: str, description: str, schema: Mapping[str, Any], output_id: Optional[str] = None
+    ) -> str:
+        """The answers to capture, as one Vapi structured output.
+
+        Vapi's recommended way to extract data from a call; results arrive on
+        the end-of-call report under ``artifact.structuredOutputs``.
+        """
+        body = {"name": name[:40], "description": description[:1000], "schema": dict(schema)}
+        if output_id:
+            try:
+                await self._request("PATCH", f"/structured-output/{output_id}", json=body)
+                return output_id
+            except ProviderError as exc:
+                if "recognise" not in exc.message:
+                    raise
+        payload = await self._request("POST", "/structured-output", json={"type": "ai", **body})
+        created = (payload or {}).get("id")
+        if not created:
+            raise ProviderError(
+                "Vapi accepted the answer fields but returned no identifier.",
+                provider=PROVIDER_LABEL,
+                upstream=str(payload)[:500],
+            )
+        return str(created)
+
+    async def delete_structured_output(self, output_id: str) -> None:
+        await self._delete_quietly(f"/structured-output/{output_id}")
+
+    async def delete_tool(self, tool_id: str) -> None:
+        await self._delete_quietly(f"/tool/{tool_id}")
+
+    async def _delete_quietly(self, path: str) -> None:
+        # Already gone is the state wanted.
+        try:
+            await self._request("DELETE", path)
+        except ProviderError as exc:
+            if "recognise" not in exc.message:
+                raise
+
     # ------------------------------------------------------------ hand-off
     async def ensure_handoff_tool(
         self, handoff: HandoffSpec, *, tool_id: Optional[str] = None
@@ -503,6 +563,7 @@ class VapiProvider:
             sentiment_score=_sentiment_score(analysis),
             sentiment_label=_text(analysis.get("sentiment")),
             provider_cost=_number(payload.get("cost")),
+            answers=_structured_answers(artifact),
             raw=dict(payload),
         )
 
@@ -620,6 +681,64 @@ def _handoff_tool_payload(handoff: HandoffSpec) -> dict[str, Any]:
             {"type": "request-failed", "content": "I wasn't able to connect you just now."}
         ],
     }
+
+
+def assistant_payload(
+    *,
+    name: str,
+    system_prompt: str,
+    first_message: Optional[str],
+    voice: Optional[VoiceSpec],
+    tool_ids: list[str],
+    structured_output_ids: list[str],
+    server_url: Optional[str],
+    server_secret: Optional[str],
+    metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    """A platform-managed assistant's complete definition.
+
+    Complete on purpose: Vapi's PATCH replaces nested objects rather than
+    merging them, and the portal is the source of truth, so every save states
+    the whole assistant.
+    """
+    body: dict[str, Any] = {
+        "name": name[:40],
+        "model": {
+            "provider": settings.vapi_assistant_model_provider,
+            "model": settings.vapi_assistant_model,
+            "messages": [{"role": "system", "content": system_prompt}],
+            "toolIds": tool_ids,
+        },
+        "firstMessageMode": (
+            "assistant-speaks-first" if first_message else "assistant-speaks-first-with-model-generated-message"
+        ),
+        "artifactPlan": {"structuredOutputIds": structured_output_ids},
+        "serverMessages": ["end-of-call-report", "status-update", "transfer-update"],
+        "metadata": dict(metadata),
+    }
+    if first_message:
+        body["firstMessage"] = first_message
+    if (voice_body := _voice_override(voice)) is not None:
+        body["voice"] = voice_body
+    if server_url:
+        body["server"] = {"url": server_url, "headers": {"x-vapi-secret": server_secret or ""}}
+    return body
+
+
+def _structured_answers(artifact: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """What the assistant's structured output captured, or None.
+
+    ``artifact.structuredOutputs`` is keyed by output id, each with a
+    ``result``. The platform attaches one output per assistant; any others
+    attached inside Vapi are merged rather than guessed between.
+    """
+    outputs = artifact.get("structuredOutputs") if isinstance(artifact.get("structuredOutputs"), Mapping) else {}
+    merged: dict[str, Any] = {}
+    for output in outputs.values():
+        result = output.get("result") if isinstance(output, Mapping) else None
+        if isinstance(result, Mapping):
+            merged.update(result)
+    return merged or None
 
 
 def _voice_override(voice: Optional[VoiceSpec]) -> Optional[dict[str, Any]]:

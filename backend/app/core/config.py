@@ -112,6 +112,11 @@ class Settings(BaseSettings):
     # inbound DID here for the assistant to answer. Region-specific (EU
     # organisations use sip.eu.vapi.ai), so it is configuration, not a constant.
     vapi_sip_host: str = "sip.vapi.ai"
+    #: The language model the platform's Vapi assistants think with. A
+    #: deployment setting rather than a per-process one: the organisation
+    #: writes what the agent says, not which model reads it.
+    vapi_assistant_model_provider: str = "openai"
+    vapi_assistant_model: str = "gpt-4o"
 
     # ------------------------------------------------------------------ voice
     #: Optional platform-level ElevenLabs key, used only to *browse* the stock

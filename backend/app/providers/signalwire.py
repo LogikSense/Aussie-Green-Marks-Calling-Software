@@ -11,6 +11,7 @@ numbers are allocated to tenants, so a failure here is ours to fix.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -194,6 +195,8 @@ class SignalWireProvider:
                 context=context,
                 voice=request.agent.voice,
                 handoff=request.agent.handoff,
+                first_message=request.agent.first_message,
+                capture=request.agent.capture,
             ),
         }
 
@@ -276,7 +279,10 @@ class SignalWireProvider:
         ) or None
 
         post = payload.get("post_prompt_data") if isinstance(payload.get("post_prompt_data"), Mapping) else {}
-        summary = _text(post.get("substituted")) or _text(post.get("raw"))
+        answers = _post_prompt_answers(post)
+        summary = (
+            _text(answers.pop("summary", None)) if answers else None
+        ) or _text(post.get("substituted")) or _text(post.get("raw"))
 
         # The agent answered; whether a person spoke is what the transcript
         # shows. "answered" and "completed" are both in the shared classifier.
@@ -294,6 +300,7 @@ class SignalWireProvider:
             duration_seconds=duration if duration is None or duration >= 0 else None,
             transcript=transcript,
             summary=summary,
+            answers=answers or None,
             raw=dict(payload),
         )
 
@@ -481,3 +488,27 @@ def _readable_error(response: httpx.Response) -> str:
         if isinstance(message, str) and message.strip():
             return f"SignalWire rejected the request: {message.strip()[:300]}"
     return "SignalWire rejected the request."
+
+
+def _post_prompt_answers(post: Mapping[str, Any]) -> Optional[dict]:
+    """The JSON object a capturing post-prompt returned, or None.
+
+    SignalWire delivers it ``parsed`` (an object, or a list holding one), or
+    only as ``raw`` text — sometimes fenced as a code block — so all three are
+    read. A plain-prose summary is not JSON and yields None.
+    """
+    parsed = post.get("parsed")
+    if isinstance(parsed, list):
+        parsed = next((item for item in parsed if isinstance(item, Mapping)), None)
+    if isinstance(parsed, Mapping):
+        return dict(parsed)
+    raw = str(post.get("raw") or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`").removeprefix("json").strip()
+    if not raw.startswith("{"):
+        return None
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return None
+    return decoded if isinstance(decoded, dict) else None

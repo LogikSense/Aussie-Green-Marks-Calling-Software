@@ -30,7 +30,13 @@ from app.core.config import settings
 from app.core.security import decrypt_secret
 from app.providers.base import ProviderCredentials
 from app.core.phone import normalise_phone
-from app.services import calls as call_service, dialer, human_calls, supervision as supervision_service
+from app.services import (
+    calls as call_service,
+    dialer,
+    human_calls,
+    processes as process_service,
+    supervision as supervision_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +113,8 @@ async def vapi_callback(
             provider_call_id=snapshot.provider_call_id,
             engine=Provider.VAPI,
         )
+        process = process_service.resolve(db, number.tenant_id, process_id=number.process_id)
+        call.process_id = process.id if process is not None else None
         logger.info(
             "inbound_call_recorded provider=vapi tenant_id=%s number=%s call_id=%s",
             number.tenant_id, number.phone_number, call.id,
@@ -203,23 +211,31 @@ async def signalwire_inbound(
             swml_message("This number is not set up to reach a person yet.")
         )
 
-    agent = dialer.resolve_tenant_agent(db, number.tenant_id)
+    agent = dialer.resolve_tenant_agent(db, number.tenant_id, process_id=number.process_id)
     if not agent.prompt:
         return _json_response(
             swml_message("This number is not configured to take calls yet.")
         )
 
-    call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_id)
+    call = call_service.record_inbound(db, number=number, caller=caller, provider_call_id=call_id)
+    call.process_id = agent.process_id
     db.commit()
 
+    # The caller is matched to a contact on the way in, so the script can use
+    # what is known about them, exactly as on an outbound call.
+    variables = process_service.call_variables(call.customer)
+    if caller:
+        variables["caller_number"] = caller
     return _json_response(
         swml_ai_agent(
             agent.prompt,
             answer_first=True,
             post_prompt_url=call_service.callback_url("/api/v1/webhooks/signalwire/report"),
-            context={"caller_number": caller} if caller else None,
+            context=variables or None,
             voice=agent.voice,
             handoff=agent.handoff,
+            first_message=agent.first_message,
+            capture=agent.capture,
         )
     )
 

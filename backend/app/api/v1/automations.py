@@ -31,7 +31,10 @@ router = APIRouter(prefix="/automations", tags=["automations"])
 def list_events(scope: SupervisorScope) -> list[AutomationEventOut]:
     """Every event a rule can start from, with its testable fields and the
     actions that make sense for it — read from the event schemas."""
-    return [AutomationEventOut.model_validate(item) for item in automation_service.catalogue()]
+    return [
+        AutomationEventOut.model_validate(item)
+        for item in automation_service.catalogue(scope.db, scope.tenant_id)
+    ]
 
 
 @router.get("", response_model=Page[AutomationRuleOut])

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Ban, Download, PhoneCall, RefreshCw, Search } from 'lucide-react';
-import { calls as callsApi } from '../api/endpoints';
+import { calls as callsApi, processes as processesApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import {
   Badge,
@@ -365,6 +365,8 @@ export function CallDetailPage() {
             </Card>
           )}
 
+          {call.process_id && <CallAnswers call={call} />}
+
           {call.recording_url && (
             <Card>
               <CardHeader title="Recording" />
@@ -422,5 +424,37 @@ function Detail({ label, value }) {
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="text-right font-medium">{value || '—'}</dd>
     </div>
+  );
+}
+
+/** What the agent found out, labelled as the call's process names it. */
+function CallAnswers({ call }) {
+  const process = useQuery(({ signal }) => processesApi.get(call.process_id, { signal }), {
+    deps: [call.process_id],
+  });
+  const fields = process.data?.capture_fields || [];
+  if (!fields.length) return null;
+
+  const show = (value) => {
+    if (value === null || value === undefined) return 'Not given';
+    if (value === true) return 'Yes';
+    if (value === false) return 'No';
+    return String(value);
+  };
+
+  return (
+    <Card>
+      <CardHeader title="What the agent found out" description={process.data?.name} />
+      <dl className="divide-y divide-border px-6 pb-4 text-sm">
+        {fields.map((field) => (
+          <div key={field.key} className="flex justify-between gap-4 py-2">
+            <dt className="text-muted-foreground">{field.label}</dt>
+            <dd className={call.answers?.[field.key] == null ? 'text-muted-foreground' : 'font-medium'}>
+              {call.answers ? show(call.answers[field.key]) : 'Arrives when the call ends'}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
   );
 }

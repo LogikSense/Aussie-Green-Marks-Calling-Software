@@ -18,6 +18,7 @@ import ipaddress
 import re
 from datetime import datetime, time
 from decimal import Decimal
+from enum import Enum
 from typing import Annotated, Any, Optional
 
 from pydantic import Field, field_validator, model_validator
@@ -456,6 +457,99 @@ class VoiceSettings(Schema):
         return candidate or None
 
 
+# ============================================================ call processes
+class CaptureFieldType(str, Enum):
+    """What kind of answer the agent captures for a field."""
+
+    TEXT = "text"
+    NUMBER = "number"
+    YES_NO = "yes_no"
+    DATE = "date"
+    CHOICE = "choice"
+
+
+#: Keys are what rules, webhooks and exports address an answer by, so they are
+#: plain identifiers. ``summary`` is taken by the call summary itself.
+_CAPTURE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_RESERVED_CAPTURE_KEYS = frozenset({"summary"})
+
+
+class CaptureField(Schema):
+    """One answer the agent must capture on every call of a process."""
+
+    key: Annotated[str, Field(min_length=1, max_length=40)]
+    label: Annotated[str, Field(min_length=1, max_length=80)]
+    type: CaptureFieldType = CaptureFieldType.TEXT
+    #: The allowed answers, for a choice.
+    options: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=20)
+    #: Read by the agent: what this answer means and how to get it.
+    description: Optional[Annotated[str, Field(max_length=300)]] = None
+
+    @field_validator("key")
+    @classmethod
+    def _key_shape(cls, value: str) -> str:
+        candidate = value.strip().lower()
+        if not _CAPTURE_KEY.match(candidate):
+            raise ValueError(
+                "A field key starts with a letter and uses only lowercase letters, numbers and _."
+            )
+        if candidate in _RESERVED_CAPTURE_KEYS:
+            raise ValueError(f"'{candidate}' is reserved. Choose another key.")
+        return candidate
+
+    @model_validator(mode="after")
+    def _options_fit_type(self) -> "CaptureField":
+        if self.type is CaptureFieldType.CHOICE and len(self.options) < 2:
+            raise ValueError(f"'{self.label}' is a choice, so it needs at least two options.")
+        if self.type is not CaptureFieldType.CHOICE and self.options:
+            self.options = []
+        return self
+
+
+class CallProcessIn(Schema):
+    """A call process as the organisation writes it."""
+
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    purpose: Optional[Annotated[str, Field(max_length=2000)]] = None
+    script: Annotated[str, Field(min_length=20, max_length=20000)]
+    first_message: Optional[Annotated[str, Field(max_length=1000)]] = None
+    voice_settings: Optional[VoiceSettings] = None
+    handoff_settings: Optional[HandoffSettings] = None
+    capture_fields: list[CaptureField] = Field(default_factory=list, max_length=20)
+
+    @field_validator("capture_fields")
+    @classmethod
+    def _distinct_keys(cls, value: list[CaptureField]) -> list[CaptureField]:
+        seen: set[str] = set()
+        for item in value:
+            if item.key in seen:
+                raise ValueError(f"Two fields share the key '{item.key}'. Each needs its own.")
+            seen.add(item.key)
+        return value
+
+
+class CallProcessOut(CallProcessIn):
+    id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    #: ``synced`` · ``not_synced`` (never sent, or Vapi not connected) ·
+    #: ``error`` (the last sync failed; see ``vapi_sync_error``) ·
+    #: ``changed_in_vapi`` (edited inside Vapi since the last sync).
+    vapi_status: str = "not_synced"
+    vapi_sync_error: Optional[str] = None
+    #: Where it is used, so a change or a delete is made knowingly.
+    campaign_count: int = 0
+    number_count: int = 0
+    is_default: bool = False
+
+
+class ProcessVariableOut(Schema):
+    """A placeholder a script may use, written ``{{name}}``."""
+
+    name: str
+    description: str
+
+
 class VoiceOut(Schema):
     """One selectable voice, as the picker shows it."""
 
@@ -519,6 +613,7 @@ class CampaignCreateRequest(Schema):
     name: Annotated[str, Field(min_length=1, max_length=255)]
     description: Optional[Annotated[str, Field(max_length=2000)]] = None
     provider: Provider
+    process_id: Optional[int] = None
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
     #: Omitted falls back to the organisation's default voice.
@@ -560,6 +655,7 @@ class CampaignUpdateRequest(Schema):
     #: because it had no such column.
     created_by_user_id: Optional[int] = None
     description: Optional[Annotated[str, Field(max_length=2000)]] = None
+    process_id: Optional[int] = None
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
     #: Send null to clear the campaign's own voice and fall back to the
@@ -601,6 +697,9 @@ class CampaignOut(Schema):
     #: Null means the campaign cannot run until an owner is set.
     created_by_user_id: Optional[int] = None
     provider: Provider
+    #: The call process the campaign runs. Null for a campaign configured
+    #: field by field before processes existed.
+    process_id: Optional[int] = None
     voice_agent_id: Optional[str]
     agent_prompt: Optional[str]
     #: Null means this campaign speaks with the organisation's default voice.
@@ -666,6 +765,9 @@ class CallOut(Schema):
     cost_credits: Optional[Decimal]
     sentiment_score: Optional[float] = None
     sentiment_label: Optional[str] = None
+    #: The process the call ran and what the agent captured for its fields.
+    process_id: Optional[int] = None
+    answers: Optional[dict[str, Any]] = None
     created_at: Optional[datetime] = None
 
 
@@ -700,6 +802,8 @@ class ManualCallRequest(Schema):
     last_name: Optional[Annotated[str, Field(max_length=255)]] = None
     contact_id: Optional[int] = None
     provider: Optional[Provider] = None
+    #: The process to run; omitted uses the organisation's default process.
+    process_id: Optional[int] = None
     agent_prompt: Optional[Annotated[str, Field(max_length=20000)]] = None
     voice_agent_id: Optional[Annotated[str, Field(max_length=255)]] = None
 
@@ -745,10 +849,14 @@ class NumberOut(Schema):
     connection_issue: Optional[str] = None
     #: What answers when this number is rung.
     inbound_policy: NumberInboundPolicy = NumberInboundPolicy.AI
+    #: The process the AI runs when it answers. Null uses the default process.
+    process_id: Optional[int] = None
 
 
 class InboundPolicyRequest(Schema):
     policy: NumberInboundPolicy
+    #: For the AI policy: the process it runs. Null uses the default process.
+    process_id: Optional[int] = None
 
 
 class AvailableNumberOut(Schema):
@@ -936,6 +1044,8 @@ class TenantSettingsOut(Schema):
     #: True once a webhook secret is stored; the value itself is never returned.
     webhook_secret_set: bool = False
     low_balance_threshold: Decimal = Decimal("0")
+    #: The process used wherever none is chosen.
+    default_process_id: Optional[int] = None
 
     vapi_api_key_masked: str = ""
     crm_api_key_masked: str = ""
@@ -981,6 +1091,8 @@ class TenantSettingsUpdate(Schema):
     #: Which events to send. Null (or omitted when never set) means all.
     webhook_events: Optional[list[WebhookEvent]] = None
     low_balance_threshold: Optional[Annotated[Decimal, Field(ge=0, le=1_000_000)]] = None
+    #: Send null to clear it.
+    default_process_id: Optional[int] = None
 
     # Write-only. Omit to leave unchanged; send "" to clear.
     vapi_api_key: Optional[Annotated[str, Field(max_length=512)]] = None

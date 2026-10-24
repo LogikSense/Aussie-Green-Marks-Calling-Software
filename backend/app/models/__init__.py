@@ -7,7 +7,7 @@ dependency graph so relationship resolution never needs a forward reference.
 from app.db.base import Base
 from app.models.auth import ApiKey, PasswordResetToken, RefreshToken
 from app.models.billing import Transaction, Wallet
-from app.models.calling import Call, Campaign, CampaignLead
+from app.models.calling import Call, CallProcess, Campaign, CampaignLead
 from app.models.crm import Customer, CustomerNote, Suppression
 from app.models.enums import (
     AutomationAction,
@@ -57,6 +57,7 @@ from app.models.tenancy import (
 )
 
 __all__ = [
+    "CallProcess",
     "Base",
     # tenancy
     "Tenant",

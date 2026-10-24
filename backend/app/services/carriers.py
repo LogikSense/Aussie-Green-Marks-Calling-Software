@@ -315,11 +315,11 @@ async def enable_inbound(db: Session, *, number: PhoneNumber, engine: Provider =
     settings_row = db.execute(
         select(TenantSettings).where(TenantSettings.tenant_id == number.tenant_id)
     ).scalar_one_or_none()
-    assistant_id = ((settings_row.vapi_assistant_id or "").strip() if settings_row else "") or None
+    assistant_id = inbound_assistant_id(db, number, settings_row)
     if not assistant_id:
         raise ValidationError(
-            "Set the organisation's Vapi assistant under Settings first — it is what "
-            "answers inbound calls on this number."
+            "Choose the call process this number answers with — on the number, or as "
+            "the default under Settings — and make sure it is synced to Vapi."
         )
 
     voice = get_voice_provider(db, number.tenant_id, engine)
@@ -351,6 +351,48 @@ async def enable_inbound(db: Session, *, number: PhoneNumber, engine: Provider =
     logger.info(
         "inbound_enabled number=%s engine=%s assistant=%s", number.phone_number, engine.value, assistant_id
     )
+
+
+def inbound_assistant_id(
+    db: Session, number: PhoneNumber, settings_row: Optional[TenantSettings]
+) -> Optional[str]:
+    """The Vapi assistant that answers this number.
+
+    The number's own process, else the organisation's default process, else
+    an assistant entered by hand before processes existed.
+    """
+    from app.services import processes as process_service
+
+    process = process_service.resolve(db, number.tenant_id, process_id=number.process_id)
+    if process is not None:
+        return process.vapi_assistant_id
+    return ((settings_row.vapi_assistant_id or "").strip() if settings_row else "") or None
+
+
+async def repoint_inbound_assistants(db: Session, *, tenant_id: int) -> int:
+    """Point every AI-answered bridged number at its current assistant.
+
+    Run when the assistant behind a process changes or the default process
+    does. A number that cannot be repointed is logged and left; one failure
+    must not stop the rest.
+    """
+    from app.models.enums import NumberInboundPolicy
+
+    numbers = db.execute(
+        select(PhoneNumber).where(
+            PhoneNumber.tenant_id == tenant_id,
+            PhoneNumber.inbound_policy == NumberInboundPolicy.AI,
+            PhoneNumber.voice_engine_number_id.isnot(None),
+        )
+    ).scalars().all()
+    repointed = 0
+    for number in numbers:
+        try:
+            await enable_inbound(db, number=number)
+            repointed += 1
+        except (ProviderError, ValidationError, ConflictError) as exc:
+            logger.warning("inbound_repoint_failed number_id=%s reason=%s", number.id, exc)
+    return repointed
 
 
 async def unbridge_number(
