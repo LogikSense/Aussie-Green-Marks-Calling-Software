@@ -38,6 +38,7 @@ import {
   Spinner,
 } from '../components/ui';
 import { USER_DEVICE_LABELS, formatDuration, formatPhone, labelFor } from '../lib/format';
+import { isModuleEnabled, placeCallLabel } from '../lib/productSurface';
 
 /**
  * The dialer.
@@ -61,7 +62,10 @@ const CALL_POLL_MS = 2000;
 
 export default function DialerPage() {
   const [searchParams] = useSearchParams();
-  const [mode, setMode] = useState(searchParams.get('to') ? 'me' : 'agent');
+  const humanCalling = isModuleEnabled('human_calling');
+  // A number on the URL is who to call. It opens the manual call only when
+  // that module is part of this delivery; otherwise the AI agent places it.
+  const [mode, setMode] = useState(humanCalling && searchParams.get('to') ? 'me' : 'agent');
   const [destination, setDestination] = useState(searchParams.get('to') || '');
   // Who is being called: a contact from the CRM, or just a typed number.
   const [contact, setContact] = useState(
@@ -78,37 +82,45 @@ export default function DialerPage() {
     setDestination(value);
   };
 
-  const callerIds = useQuery(({ signal }) => telephonyApi.callerIds({ signal }));
+  const callerIds = useQuery(({ signal }) => telephonyApi.callerIds({ signal }), {
+    enabled: humanCalling,
+  });
 
   return (
     <>
       <PageHeader
-        title="Dialer"
-        description="Place a single call — yourself, or with your AI agent."
+        title={placeCallLabel()}
+        description={
+          humanCalling
+            ? 'Place a single call — yourself, or with your AI agent.'
+            : 'Place a single call. Your AI agent speaks.'
+        }
       />
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_1fr]">
         <Card className="p-5">
-          <div className="mb-4 grid grid-cols-2 gap-2">
-            <Button
-              variant={mode === 'agent' ? 'primary' : 'outline'}
-              onClick={() => setMode('agent')}
-            >
-              <Bot className="h-4 w-4" aria-hidden /> AI agent
-            </Button>
-            <Button
-              variant={mode === 'me' ? 'primary' : 'outline'}
-              onClick={() => setMode('me')}
-            >
-              <Phone className="h-4 w-4" aria-hidden /> Call myself
-            </Button>
-          </div>
+          {humanCalling && (
+            <div className="mb-4 grid grid-cols-2 gap-2">
+              <Button
+                variant={mode === 'agent' ? 'primary' : 'outline'}
+                onClick={() => setMode('agent')}
+              >
+                <Bot className="h-4 w-4" aria-hidden /> AI agent
+              </Button>
+              <Button
+                variant={mode === 'me' ? 'primary' : 'outline'}
+                onClick={() => setMode('me')}
+              >
+                <Phone className="h-4 w-4" aria-hidden /> Call myself
+              </Button>
+            </div>
+          )}
 
           <ContactPicker selected={contact} onPick={pickContact} onClear={() => setContact(null)} />
           <Keypad value={destination} onChange={typeNumber} />
         </Card>
 
-        {mode === 'agent' ? (
+        {mode === 'agent' || !humanCalling ? (
           <AgentCallPanel destination={destination} contactId={contactId} onPlaced={() => setDestination('')} />
         ) : (
           <HumanCallPanel

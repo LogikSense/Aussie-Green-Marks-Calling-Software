@@ -28,6 +28,7 @@ import {
   formatTalkTime,
   labelFor,
 } from '../lib/format';
+import { isModuleEnabled } from '../lib/productSurface';
 
 const PERIODS = [
   { days: 7, label: 'Last 7 days', granularity: 'day' },
@@ -195,14 +196,18 @@ function RecentCalls({ query }) {
         <EmptyState
           icon={PhoneCall}
           title="No calls yet"
-          description="Import a contact list and start a campaign, or place a single call from the dialer."
+          description={
+            isModuleEnabled('human_calling')
+              ? 'Import a contact list and start a campaign, or place a single call from the dialer.'
+              : 'Import a contact list and start a campaign, or place a single call.'
+          }
           action={
             <div className="flex gap-2">
               <Button as={Link} to="/contacts" size="sm">
                 <Upload className="h-4 w-4" aria-hidden /> Import contacts
               </Button>
               <Button as={Link} to="/dialer" variant="outline" size="sm">
-                Open dialer
+                {isModuleEnabled('human_calling') ? 'Open dialer' : 'Place a call'}
               </Button>
             </div>
           }

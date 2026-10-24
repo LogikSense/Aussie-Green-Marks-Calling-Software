@@ -31,6 +31,7 @@ import {
   CALL_KIND_LABELS,
   labelFor,
 } from '../lib/format';
+import { isModuleEnabled } from '../lib/productSurface';
 
 const LIVE_STATUSES = new Set(['queued', 'ringing', 'in_progress']);
 
@@ -40,6 +41,7 @@ export default function CallsPage() {
   const [outcome, setOutcome] = useState('');
   const [direction, setDirection] = useState('');
   const [kind, setKind] = useState('');
+  const humanCalling = isModuleEnabled('human_calling');
   const debouncedSearch = useDebounced(search);
 
   const query = useQuery(
@@ -101,22 +103,24 @@ export default function CallsPage() {
                   </option>
                 ))}
               </Select>
-              <Select
-                value={kind}
-                onChange={(event) => {
-                  setKind(event.target.value);
-                  page.reset();
-                }}
-                aria-label="Filter by who spoke"
-                className="w-auto"
-              >
-                <option value="">AI and human</option>
-                {Object.entries(CALL_KIND_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label} calls
-                  </option>
-                ))}
-              </Select>
+              {humanCalling && (
+                <Select
+                  value={kind}
+                  onChange={(event) => {
+                    setKind(event.target.value);
+                    page.reset();
+                  }}
+                  aria-label="Filter by who spoke"
+                  className="w-auto"
+                >
+                  <option value="">AI and human</option>
+                  {Object.entries(CALL_KIND_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label} calls
+                    </option>
+                  ))}
+                </Select>
+              )}
               <Select
                 value={outcome}
                 onChange={(event) => {
@@ -155,7 +159,7 @@ export default function CallsPage() {
                       <Badge tone={call.direction === 'inbound' ? 'info' : 'neutral'}>
                         {labelFor(CALL_DIRECTION_LABELS, call.direction)}
                       </Badge>
-                      {call.kind === 'human' && <Badge tone="positive">Human</Badge>}
+                      {humanCalling && call.kind === 'human' && <Badge tone="positive">Human</Badge>}
                     </span>
                   ),
                 },

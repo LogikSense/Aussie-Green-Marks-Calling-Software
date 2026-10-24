@@ -22,6 +22,7 @@ import {
   Zap, Workflow } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useTheme } from '../../context/ThemeContext';
+import { isModuleEnabled, placeCallLabel } from '../../lib/productSurface';
 import { cn } from '../../lib/utils';
 import { ROLE_LABELS, initials, labelFor } from '../../lib/format';
 import { Button } from '../ui';
@@ -46,7 +47,7 @@ const NAV_SECTIONS = [
       { to: '/campaigns', label: 'Campaigns', icon: PhoneCall },
       { to: '/processes', label: 'Call processes', icon: Workflow },
       { to: '/calls', label: 'Call history', icon: BarChart3 },
-      { to: '/dialer', label: 'Dialer', icon: PhoneOutgoing },
+      { to: '/dialer', label: placeCallLabel(), icon: PhoneOutgoing },
     ],
   },
   {
@@ -54,23 +55,23 @@ const NAV_SECTIONS = [
     items: [
       { to: '/contacts', label: 'Contacts', icon: Users },
       { to: '/suppressions', label: 'Do-not-call list', icon: ShieldBan },
-      { to: '/inbox', label: 'Shared inbox', icon: Inbox },
+      { to: '/inbox', label: 'Shared inbox', icon: Inbox, module: 'inbox' },
     ],
   },
   {
     label: 'Operations',
     items: [
-      { to: '/supervision', label: 'Live calls', icon: Radio, role: 'supervisor' },
+      { to: '/supervision', label: 'Live calls', icon: Radio, role: 'supervisor', module: 'supervision' },
       { to: '/numbers', label: 'Phone numbers', icon: Hash },
     ],
   },
   {
     label: 'Organisation',
     items: [
-      { to: '/billing', label: 'Billing', icon: CreditCard },
-      { to: '/team', label: 'Team', icon: UsersRound, role: 'admin' },
-      { to: '/rules', label: 'Rules', icon: Zap, role: 'supervisor' },
-      { to: '/api-keys', label: 'API keys', icon: KeyRound },
+      { to: '/billing', label: 'Billing', icon: CreditCard, module: 'billing' },
+      { to: '/team', label: 'Team', icon: UsersRound, role: 'admin', module: 'team' },
+      { to: '/rules', label: 'Rules', icon: Zap, role: 'supervisor', module: 'automations' },
+      { to: '/api-keys', label: 'API keys', icon: KeyRound, module: 'api_keys' },
       { to: '/settings', label: 'Settings', icon: SettingsIcon },
     ],
   },
@@ -87,7 +88,9 @@ export default function AppShell({ children }) {
 
   const sections = NAV_SECTIONS.map((section) => ({
     ...section,
-    items: section.items.filter((item) => !item.role || hasRole(item.role)),
+    items: section.items.filter(
+      (item) => (!item.module || isModuleEnabled(item.module)) && (!item.role || hasRole(item.role)),
+    ),
   })).filter((section) => section.items.length > 0);
 
   return (

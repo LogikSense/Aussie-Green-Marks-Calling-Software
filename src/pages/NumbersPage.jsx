@@ -36,6 +36,7 @@ import {
   formatPhone,
   labelFor,
 } from '../lib/format';
+import { isModuleEnabled } from '../lib/productSurface';
 
 const COUNTRIES = [
   { code: 'AU', label: 'Australia' },
@@ -254,6 +255,7 @@ export default function NumbersPage() {
       />
       <NumberDetailDialog
         number={detailNumber}
+        users={users.data || []}
         onClose={() => setDetailNumber(null)}
         onChanged={query.refetch}
       />
@@ -580,6 +582,10 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
   if (!number) return null;
   const health = number.health;
   const needsBridge = Boolean(capabilities.data?.requires_bridge);
+  const humanCalling = isModuleEnabled('human_calling');
+  const assignableUsers = humanCalling
+    ? users
+    : users.filter((user) => user.id === number.assigned_to_user_id);
 
   return (
     <Dialog
@@ -651,7 +657,7 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
             >
               <option value="">Unassigned (campaigns may dial from it)</option>
               <option value="ai">AI agents (campaign pool)</option>
-              {users.map((user) => (
+              {assignableUsers.map((user) => (
                 <option key={user.id} value={String(user.id)}>
                   {user.full_name || user.email}
                 </option>
@@ -673,10 +679,12 @@ function NumberDetailDialog({ number, users = [], onClose, onChanged }) {
                 {INBOUND_POLICY_LABELS.ai}
                 {!aiCanAnswer ? ' — needs SignalWire or a connected Crazytel number' : ''}
               </option>
-              <option value="person" disabled={!number.assigned_to_user_id}>
-                {INBOUND_POLICY_LABELS.person}
-                {!number.assigned_to_user_id ? ' — assign a person first' : ''}
-              </option>
+              {(humanCalling || number.inbound_policy === 'person') && (
+                <option value="person" disabled={!number.assigned_to_user_id}>
+                  {INBOUND_POLICY_LABELS.person}
+                  {!number.assigned_to_user_id ? ' — assign a person first' : ''}
+                </option>
+              )}
               <option value="none">{INBOUND_POLICY_LABELS.none}</option>
             </Select>
 

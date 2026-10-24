@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { Card, CardHeader, EmptyState, ErrorState, Spinner } from '../ui';
 import { OUTCOME_LABELS, formatNumber } from '../../lib/format';
+import { isModuleEnabled } from '../../lib/productSurface';
 
 /**
  * Charts, drawn from the data.
@@ -117,7 +118,11 @@ export function CallVolumeChart({ series, granularity = 'day', isLoading, error,
       emptyState={
         <EmptyState
           title="No calls in this period"
-          description="Start a campaign or place a call from the dialer, and volume will appear here."
+          description={
+            isModuleEnabled('human_calling')
+              ? 'Start a campaign or place a call from the dialer, and volume will appear here.'
+              : 'Start a campaign or place a call, and volume will appear here.'
+          }
         />
       }
     >

@@ -121,6 +121,10 @@ services:
       # The API origin. Set to the deployed API URL after the first deploy.
       - key: VITE_API_URL
         sync: false
+      # Empty delivers AI calling only. Name modules to show them again:
+      # human_calling,inbox,supervision,billing,team,api_keys,automations
+      - key: VITE_ENABLED_MODULES
+        value: ""
     routes:
       # Single-page app: unknown paths serve index.html so deep links work.
       - type: rewrite

@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { ThemeProvider } from './context/ThemeContext';
 import AppShell from './components/layout/AppShell';
+import { isModuleEnabled } from './lib/productSurface';
 import { EmptyState, Button, Card, Spinner } from './components/ui';
 import {
   ForgotPasswordPage,
@@ -71,6 +72,16 @@ function RequireAuth({ children }) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
+  return children;
+}
+
+/**
+ * A module that is not part of this delivery has no page.
+ * The screen stays in the application; naming it in VITE_ENABLED_MODULES
+ * puts the route back.
+ */
+function RequireModule({ module, children }) {
+  if (!isModuleEnabled(module)) return <NotFound />;
   return children;
 }
 
@@ -152,33 +163,60 @@ export default function App() {
                       <Route path="processes" element={<ProcessesPage />} />
 
                       <Route path="numbers" element={<NumbersPage />} />
-                      <Route path="inbox" element={<InboxPage />} />
-                      <Route path="billing" element={<BillingPage />} />
-                      <Route path="api-keys" element={<ApiKeysPage />} />
+                      <Route
+                        path="inbox"
+                        element={
+                          <RequireModule module="inbox">
+                            <InboxPage />
+                          </RequireModule>
+                        }
+                      />
+                      <Route
+                        path="billing"
+                        element={
+                          <RequireModule module="billing">
+                            <BillingPage />
+                          </RequireModule>
+                        }
+                      />
+                      <Route
+                        path="api-keys"
+                        element={
+                          <RequireModule module="api_keys">
+                            <ApiKeysPage />
+                          </RequireModule>
+                        }
+                      />
                       <Route path="settings" element={<SettingsPage />} />
                       <Route
                         path="rules"
                         element={
-                          <RequireRole role="supervisor">
-                            <AutomationsPage />
-                          </RequireRole>
+                          <RequireModule module="automations">
+                            <RequireRole role="supervisor">
+                              <AutomationsPage />
+                            </RequireRole>
+                          </RequireModule>
                         }
                       />
 
                       <Route
                         path="supervision"
                         element={
-                          <RequireRole role="supervisor">
-                            <SupervisionPage />
-                          </RequireRole>
+                          <RequireModule module="supervision">
+                            <RequireRole role="supervisor">
+                              <SupervisionPage />
+                            </RequireRole>
+                          </RequireModule>
                         }
                       />
                       <Route
                         path="team"
                         element={
-                          <RequireRole role="admin">
-                            <TeamPage />
-                          </RequireRole>
+                          <RequireModule module="team">
+                            <RequireRole role="admin">
+                              <TeamPage />
+                            </RequireRole>
+                          </RequireModule>
                         }
                       />
 

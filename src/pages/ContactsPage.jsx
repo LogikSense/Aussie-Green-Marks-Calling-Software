@@ -5,6 +5,7 @@ import { contacts as contactsApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import { useAuth } from '../auth/AuthProvider';
 import { ContactHistory, ContactNotes } from '../components/contacts/ContactPanels';
+import { isModuleEnabled } from '../lib/productSurface';
 import { cn } from '../lib/utils';
 import {
   Badge,
@@ -319,7 +320,7 @@ function EditContactDialog({ contact, onClose, onSaved }) {
         )
       }
     >
-      {contact.phone_e164 && (
+      {contact.phone_e164 && isModuleEnabled('human_calling') && (
         <Button
           as={Link}
           to={`/dialer?to=${encodeURIComponent(contact.phone_e164)}&contact=${contact.id}`}

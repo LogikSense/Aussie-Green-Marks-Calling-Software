@@ -41,6 +41,7 @@ import {
   formatPhone,
   labelFor,
 } from '../lib/format';
+import { isModuleEnabled } from '../lib/productSurface';
 
 /**
  * Organisation settings.
@@ -148,7 +149,7 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      <MyDeviceCard />
+      {isModuleEnabled('human_calling') && <MyDeviceCard />}
 
       <Card>
         <CardHeader
@@ -359,7 +360,7 @@ export default function SettingsPage() {
         </div>
       </Card>
 
-      <Card>
+      {isModuleEnabled('inbox') && <Card>
         <CardHeader
           title="Shared inbox"
           description="Connect your Chatwoot account to handle messages alongside calls."
@@ -420,7 +421,7 @@ export default function SettingsPage() {
             onChange={(value) => setSecrets({ ...secrets, chatwoot_webhook_secret: value })}
           />
         </div>
-      </Card>
+      </Card>}
 
       <Card>
         <CardHeader
@@ -942,7 +943,11 @@ export function SuppressionsPage() {
     <>
       <PageHeader
         title="Do-not-call list"
-        description="Numbers on this list are never dialled — by a campaign or from the dialer."
+        description={
+          isModuleEnabled('human_calling')
+            ? 'Numbers on this list are never dialled — by a campaign or from the dialer.'
+            : 'Numbers on this list are never dialled by a campaign or a single call.'
+        }
       />
 
       <Card>
