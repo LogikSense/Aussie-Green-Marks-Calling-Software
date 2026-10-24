@@ -1,0 +1,90 @@
+# Local and single-host deployment. Five services, one network:
+#   postgres, redis  — state and shared rate limits
+#   migrate          — runs the schema forward once, then exits
+#   api              — HTTP only (the worker is switched off here)
+#   worker           — dialling, reconciliation, rotation, webhook delivery
+#   web              — the built client, proxying /api to the API
+#
+# Configuration comes from backend/.env (copy backend/.env.example). The few
+# values that must point at other containers are overridden below.
+
+x-backend: &backend
+  build: ./backend
+  env_file: backend/.env
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-outcalling}:${POSTGRES_PASSWORD:-outcalling}@postgres:5432/${POSTGRES_DB:-outcalling}
+    REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-outcalling}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-outcalling}
+      POSTGRES_DB: ${POSTGRES_DB:-outcalling}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-outcalling} -d ${POSTGRES_DB:-outcalling}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-outcalling}:${POSTGRES_PASSWORD:-outcalling}@postgres:5432/${POSTGRES_DB:-outcalling}
+      REDIS_URL: redis://redis:6379/0
+      # The worker is its own service; an API replica must not also dial.
+      DIALER_ENABLED: "false"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.workers.dialer"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-outcalling}:${POSTGRES_PASSWORD:-outcalling}@postgres:5432/${POSTGRES_DB:-outcalling}
+      REDIS_URL: redis://redis:6379/0
+      DIALER_ENABLED: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  web:
+    build: .
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

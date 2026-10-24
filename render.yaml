@@ -1,33 +1,135 @@
-services:
-  # Backend API Service
-  - type: web
-    name: crm-verification-backend
-    env: python
-    region: oregon
-    plan: free
-    buildCommand: cd backend && pip install --upgrade pip setuptools wheel && pip install -r requirements.txt
-    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
-    envVars:
-      - key: PORT
-        value: 8000
-      - key: PYTHON_VERSION
-        value: 3.11
-      - key: API_KEYS
-        generateValue: true
-        sync: false
-    healthCheckPath: /api/v1/health
+# Render deployment.
+#
+# The previous version of this file defined neither DATABASE_URL nor
+# JWT_SECRET. Without the first, the app fell back to SQLite on an ephemeral
+# filesystem and lost every user, call and balance on each deploy; without the
+# second, registration and login returned 503 and every authenticated request
+# returned 401. Both are now explicit, and the database is a managed instance
+# with a real disk.
 
-  # Frontend Web Service
+databases:
+  - name: outcalling-db
+    databaseName: outcalling
+    user: outcalling
+    plan: basic-256mb        # Free Postgres instances are deleted after 30 days.
+    postgresMajorVersion: "16"
+
+services:
+  # ----------------------------------------------------------------- API
   - type: web
-    name: crm-verification-frontend
-    env: static
+    name: outcalling-api
+    runtime: python
     region: oregon
-    plan: free
-    buildCommand: npm install && npm run build
+    plan: starter            # Free web services sleep, which drops in-flight calls.
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    # Schema changes are applied as a deploy step, never by the application at
+    # boot: two instances starting together must not race to alter tables.
+    preDeployCommand: alembic upgrade head
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 2 --proxy-headers
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: outcalling-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: outcalling-cache
+          property: connectionString
+      # Generated once by Render and then held constant. Rotating JWT_SECRET
+      # signs every existing session out.
+      - key: JWT_SECRET
+        generateValue: true
+      # Fernet key for tenant-held provider credentials. Generate with:
+      #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      # Set manually: a regenerated value makes every stored credential
+      # undecryptable.
+      - key: CREDENTIAL_ENCRYPTION_KEYS
+        sync: false
+      # Must match the deployed frontend origin exactly; "*" is rejected.
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      # Public origin providers call back to. Without it, call outcomes and
+      # transcripts never arrive.
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: FRONTEND_BASE_URL
+        sync: false
+      # Hosts tenants may point contact-source imports and webhooks at.
+      # Empty denies all such requests, which is the safe default.
+      - key: OUTBOUND_HTTP_ALLOWED_HOSTS
+        sync: false
+
+      # The API process also runs the dialer. Set to false here and add a
+      # dedicated worker service to separate them.
+      - key: DIALER_ENABLED
+        value: "true"
+
+      # Carrier and provider credentials — set in the Render dashboard.
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_API_KEY
+        sync: false
+      - key: TWILIO_API_SECRET
+        sync: false
+      - key: TWILIO_TWIML_APP_SID
+        sync: false
+      - key: SIGNALWIRE_SPACE_URL
+        sync: false
+      - key: SIGNALWIRE_PROJECT_ID
+        sync: false
+      - key: SIGNALWIRE_API_TOKEN
+        sync: false
+      - key: SIGNALWIRE_SIGNING_KEY
+        sync: false
+      - key: TELNYX_API_KEY
+        sync: false
+
+      # Password reset does not work without a mail transport.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+
+  # ------------------------------------------------------- shared rate limits
+  # Without this, rate limits count per process and do not hold across
+  # instances, which is not a limit.
+  - type: keyvalue
+    name: outcalling-cache
+    region: oregon
+    plan: starter
+    ipAllowList: []
+
+  # ------------------------------------------------------------- frontend
+  - type: web
+    name: outcalling-web
+    runtime: static
+    region: oregon
+    buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
+      # The API origin. Set to the deployed API URL after the first deploy.
       - key: VITE_API_URL
-        # Set this to your backend URL after deployment
-        # Example: https://crm-verification-backend.onrender.com
-        value: https://crm-verification-backend.onrender.com
-
+        sync: false
+    routes:
+      # Single-page app: unknown paths serve index.html so deep links work.
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff

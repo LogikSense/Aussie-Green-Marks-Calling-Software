@@ -18,6 +18,9 @@ ENV/
 # Environment variables
 .env
 .env.local
+# Backups of a filled .env hold the same secrets the file does.
+.env.bak*
+.env.*.bak
 
 # SQLite (local)
 app.db
