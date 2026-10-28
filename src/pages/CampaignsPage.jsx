@@ -698,6 +698,10 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
   });
 
   const available = settings.data?.available_voice_providers || [];
+  const vapiReady = available.includes('vapi');
+  // Vapi stays in the menu before a key is saved. An empty menu is what an
+  // operator hits the first time they open this field.
+  const choices = vapiReady ? available : [...available, 'vapi'];
   const provider = form.provider || available[0] || '';
   const { mutate, isPending, error } = useMutation(
     () =>
@@ -784,9 +788,12 @@ function CreateCampaignDialog({ open, onClose, onCreated }) {
             value={provider}
             onChange={(event) => setForm({ ...form, provider: event.target.value })}
           >
-            {available.map((option) => (
-              <option key={option} value={option}>
-                {option}
+            {!provider && <option value="">Choose a provider</option>}
+            {choices.map((option) => (
+              <option key={option} value={option} disabled={option === 'vapi' && !vapiReady}>
+                {option === 'vapi' && !vapiReady
+                  ? 'Vapi — add the API key in Settings'
+                  : labelFor(PROVIDER_LABELS, option)}
               </option>
             ))}
           </Select>
