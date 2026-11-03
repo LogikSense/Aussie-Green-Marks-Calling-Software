@@ -227,7 +227,7 @@ export function Badge({ tone = 'neutral', className, children }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium',
+        'inline-flex max-w-full items-center gap-1 whitespace-normal break-words rounded-full px-2 py-0.5 text-left text-xs font-medium',
         BADGE_TONES[tone],
         className,
       )}
@@ -325,12 +325,82 @@ export function EmptyState({ icon: Icon, title, description, action, className }
 }
 
 // --------------------------------------------------------------------- table
+const NARROW_TABLE = '(max-width: 1023px)';
+
+function useNarrowTable() {
+  const [narrow, setNarrow] = React.useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia(NARROW_TABLE).matches;
+  });
+
+  React.useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined;
+    const query = window.matchMedia(NARROW_TABLE);
+    const apply = () => setNarrow(query.matches);
+    apply();
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
+  }, []);
+
+  return narrow;
+}
+
+function cellValue(column, row) {
+  return column.render ? column.render(row) : row[column.key];
+}
+
 export function DataTable({ columns, rows, keyField = 'id', onRowClick, emptyState }) {
+  const narrow = useNarrowTable();
   if (!rows?.length) return emptyState || null;
 
+  if (narrow) {
+    const lead = columns.filter((column) => !column.header && column.align !== 'right');
+    const body = columns.filter((column) => column.header);
+    const trail = columns.filter((column) => !column.header && column.align === 'right');
+
+    return (
+      <ul className="divide-y divide-border">
+        {rows.map((row) => (
+          <li key={row[keyField]}>
+            <div
+              className={cn('space-y-3 px-4 py-4', onRowClick && 'cursor-pointer')}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
+            >
+              {lead.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {lead.map((column) => (
+                    <div key={column.key} className="min-w-0 max-w-full">
+                      {cellValue(column, row)}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {body.map((column) => (
+                <div key={column.key} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                  <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {column.header}
+                  </span>
+                  <div className="min-w-0 max-w-full break-words text-right">{cellValue(column, row)}</div>
+                </div>
+              ))}
+              {trail.length > 0 && (
+                <div
+                  className="flex flex-wrap justify-end gap-2"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {trail.map((column) => (
+                    <div key={column.key}>{cellValue(column, row)}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
   return (
-    // Horizontal scroll lives on the table's own container so the page body
-    // never scrolls sideways on a narrow screen.
     <div className="max-w-full overflow-x-auto">
       <table className="w-full min-w-[36rem] text-left text-sm">
         <thead>

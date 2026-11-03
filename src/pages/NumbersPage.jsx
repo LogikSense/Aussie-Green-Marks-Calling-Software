@@ -122,7 +122,7 @@ export default function NumbersPage() {
                   header: 'Number',
                   render: (number) => (
                     <div className="min-w-0">
-                      <p className="flex items-center gap-2 tabular-nums font-medium">
+                      <p className="flex flex-wrap items-center gap-2 tabular-nums font-medium">
                         {formatPhone(number.phone_number)}
                         {/* A number on a carrier that only supplies transport
                             cannot place a call until the voice engine has been
@@ -160,7 +160,7 @@ export default function NumbersPage() {
                   key: 'health',
                   header: 'Health',
                   render: (number) => (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-end gap-2 lg:justify-start">
                       <Badge tone={HEALTH_TONES[number.health?.status] || 'neutral'}>
                         {labelFor(HEALTH_LABELS, number.health?.status)}
                       </Badge>

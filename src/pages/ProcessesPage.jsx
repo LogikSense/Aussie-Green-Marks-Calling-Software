@@ -104,7 +104,7 @@ export default function ProcessesPage() {
                 header: 'Process',
                 render: (item) => (
                   <div className="min-w-0">
-                    <p className="flex items-center gap-2 font-medium">
+                    <p className="flex flex-wrap items-center gap-2 font-medium">
                       {item.name}
                       {item.is_default && <Badge tone="info">Default</Badge>}
                     </p>
