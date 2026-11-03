@@ -317,7 +317,7 @@ export function CampaignDetailPage() {
                 page.reset();
               }}
               aria-label="Filter by status"
-              className="w-auto"
+              className="w-full sm:w-auto"
             >
               <option value="">All states</option>
               {Object.entries(LEAD_STATUS_LABELS).map(([value, label]) => (

@@ -448,7 +448,7 @@ function CaptureFieldsEditor({ value, onChange, disabled }) {
     >
       <div className="space-y-3">
         {value.map((field, index) => (
-          <div key={index} className="grid gap-2 rounded-xl border border-border p-3 sm:grid-cols-[1fr_160px_auto]">
+          <div key={index} className="grid gap-2 rounded-xl border border-border p-3 sm:grid-cols-[minmax(0,1fr)_9rem_auto]">
             <Input
               aria-label={`Answer ${index + 1} label`}
               value={field.label}

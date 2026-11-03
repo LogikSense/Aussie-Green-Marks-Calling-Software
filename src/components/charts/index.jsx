@@ -75,7 +75,7 @@ function ChartFrame({ title, description, actions, isLoading, error, onRetry, is
   return (
     <Card className="flex h-full flex-col">
       <CardHeader title={title} description={description} actions={actions} />
-      <div className="flex-1 p-4">
+      <div className="min-w-0 flex-1 p-2 sm:p-4">
         {error ? (
           <ErrorState error={error} onRetry={onRetry} />
         ) : isLoading ? (

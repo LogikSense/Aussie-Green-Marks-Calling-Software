@@ -270,12 +270,12 @@ function SyncButton({ providers, onSynced }) {
   });
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
       <Select
         value={provider}
         onChange={(event) => setProvider(event.target.value)}
         aria-label="Provider to sync"
-        className="w-auto"
+        className="w-full sm:w-auto"
       >
         {providers.map((item) => (
           <option key={item} value={item}>

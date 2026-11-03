@@ -155,8 +155,8 @@ export default function ContactsPage() {
         <CardHeader
           title={query.data ? `${formatNumber(query.data.total)} contacts` : 'Contacts'}
           actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative w-full sm:w-64">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
                   aria-hidden
@@ -169,7 +169,7 @@ export default function ContactsPage() {
                   }}
                   placeholder="Search name, phone or reference"
                   aria-label="Search contacts"
-                  className="w-64 pl-9"
+                  className="w-full pl-9"
                 />
               </div>
               <Button

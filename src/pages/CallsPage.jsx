@@ -70,8 +70,8 @@ export default function CallsPage() {
         <CardHeader
           title={query.data ? `${formatNumber(query.data.total)} calls` : 'Calls'}
           actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative w-full sm:w-56">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
                   aria-hidden
@@ -84,7 +84,7 @@ export default function CallsPage() {
                   }}
                   placeholder="Search by number"
                   aria-label="Search calls"
-                  className="w-56 pl-9"
+                  className="w-full pl-9"
                 />
               </div>
               <Select
@@ -94,7 +94,7 @@ export default function CallsPage() {
                   page.reset();
                 }}
                 aria-label="Filter by direction"
-                className="w-auto"
+                className="w-full sm:w-auto"
               >
                 <option value="">All calls</option>
                 {Object.entries(CALL_DIRECTION_LABELS).map(([value, label]) => (
@@ -111,7 +111,7 @@ export default function CallsPage() {
                     page.reset();
                   }}
                   aria-label="Filter by who spoke"
-                  className="w-auto"
+                  className="w-full sm:w-auto"
                 >
                   <option value="">AI and human</option>
                   {Object.entries(CALL_KIND_LABELS).map(([value, label]) => (
@@ -128,7 +128,7 @@ export default function CallsPage() {
                   page.reset();
                 }}
                 aria-label="Filter by outcome"
-                className="w-auto"
+                className="w-full sm:w-auto"
               >
                 <option value="">All outcomes</option>
                 {Object.entries(OUTCOME_LABELS).map(([value, label]) => (

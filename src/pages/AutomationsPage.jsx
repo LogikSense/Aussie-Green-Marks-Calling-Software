@@ -363,7 +363,7 @@ function RunLog() {
         title="Run log"
         description="Every event each rule was offered, and what came of it."
         actions={
-          <Select value={outcome} aria-label="Filter by outcome" className="w-auto" onChange={(e) => { setOutcome(e.target.value); page.reset(); }}>
+          <Select value={outcome} aria-label="Filter by outcome" className="w-full sm:w-auto" onChange={(e) => { setOutcome(e.target.value); page.reset(); }}>
             <option value="">All outcomes</option>
             {Object.entries(RUN_OUTCOME_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>

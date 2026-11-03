@@ -97,7 +97,7 @@ export default function DialerPage() {
         }
       />
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,380px)_1fr]">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
         <Card className="p-5">
           {humanCalling && (
             <div className="mb-4 grid grid-cols-2 gap-2">

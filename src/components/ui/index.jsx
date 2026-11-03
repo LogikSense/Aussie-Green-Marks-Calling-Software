@@ -16,7 +16,7 @@ export function Card({ className, children, ...props }) {
   return (
     <div
       className={cn(
-        'bg-card text-card-foreground rounded-2xl border border-border shadow-sm',
+        'min-w-0 max-w-full bg-card text-card-foreground rounded-2xl border border-border shadow-sm',
         className,
       )}
       {...props}
@@ -30,7 +30,7 @@ export function CardHeader({ title, description, actions, className }) {
   return (
     <div
       className={cn(
-        'flex flex-wrap items-start justify-between gap-4 border-b border-border px-6 py-4',
+        'flex flex-col gap-3 border-b border-border px-4 py-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:px-6',
         className,
       )}
     >
@@ -40,21 +40,29 @@ export function CardHeader({ title, description, actions, className }) {
           <p className="mt-1 text-sm text-muted-foreground">{description}</p>
         )}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:max-w-full [&>*]:min-w-0 [&>*]:max-w-full">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
 
 export function PageHeader({ title, description, actions }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
+        <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{title}</h1>
         {description && (
           <p className="mt-1 text-sm text-muted-foreground">{description}</p>
         )}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto [&>*]:min-w-0">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -323,8 +331,8 @@ export function DataTable({ columns, rows, keyField = 'id', onRowClick, emptySta
   return (
     // Horizontal scroll lives on the table's own container so the page body
     // never scrolls sideways on a narrow screen.
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-left text-sm">
+    <div className="max-w-full overflow-x-auto">
+      <table className="w-full min-w-[36rem] text-left text-sm">
         <thead>
           <tr className="border-b border-border">
             {columns.map((column) => (
@@ -332,7 +340,7 @@ export function DataTable({ columns, rows, keyField = 'id', onRowClick, emptySta
                 key={column.key}
                 scope="col"
                 className={cn(
-                  'px-6 py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground',
+                  'px-3 py-3 text-xs font-medium uppercase tracking-wide text-muted-foreground sm:px-6',
                   column.align === 'right' && 'text-right',
                   column.className,
                 )}
@@ -356,7 +364,7 @@ export function DataTable({ columns, rows, keyField = 'id', onRowClick, emptySta
                 <td
                   key={column.key}
                   className={cn(
-                    'px-6 py-3 align-middle',
+                    'px-3 py-3 align-middle sm:px-6',
                     column.align === 'right' && 'text-right',
                     column.cellClassName,
                   )}
@@ -382,14 +390,14 @@ export function Pagination({ total, limit, offset, onNext, onPrevious }) {
 
   if (!hasPrevious && !hasNext) {
     return (
-      <div className="border-t border-border px-6 py-3 text-xs text-muted-foreground">
+      <div className="border-t border-border px-4 py-3 text-xs text-muted-foreground sm:px-6">
         {total.toLocaleString()} {total === 1 ? 'result' : 'results'}
       </div>
     );
   }
 
   return (
-    <div className="flex items-center justify-between gap-4 border-t border-border px-6 py-3">
+    <div className="flex flex-col gap-3 border-t border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
       <p className="text-xs text-muted-foreground tabular-nums">
         {from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}
       </p>
@@ -441,9 +449,9 @@ export function Dialog({ open, onClose, title, description, children, footer, si
         )}
       >
         <CardHeader title={title} description={description} />
-        <div className="flex-1 overflow-y-auto px-6 py-4">{children}</div>
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">{children}</div>
         {footer && (
-          <div className="flex justify-end gap-2 border-t border-border px-6 py-4">
+          <div className="flex flex-wrap justify-end gap-2 border-t border-border px-4 py-4 sm:px-6 [&>*]:min-w-0">
             {footer}
           </div>
         )}
@@ -470,7 +478,7 @@ export function Stat({ label, value, hint, tone = 'neutral' }) {
       </p>
       <p
         className={cn(
-          'mt-2 text-2xl font-semibold tabular-nums',
+          'mt-2 break-words text-xl font-semibold tabular-nums sm:text-2xl',
           isUnknown && 'text-muted-foreground',
           tone === 'positive' && 'text-emerald-600 dark:text-emerald-400',
           tone === 'critical' && 'text-destructive',

@@ -75,7 +75,7 @@ export default function InboxPage() {
             value={status}
             onChange={(event) => setStatus(event.target.value)}
             aria-label="Filter conversations"
-            className="w-auto"
+            className="w-full sm:w-auto"
           >
             <option value="open">Open</option>
             <option value="pending">Pending</option>
@@ -100,7 +100,7 @@ export default function InboxPage() {
       ) : (
         <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
           <Card className="overflow-hidden">
-            <ul className="max-h-[70vh] divide-y divide-border overflow-y-auto">
+            <ul className="max-h-72 divide-y divide-border overflow-y-auto lg:max-h-[70vh]">
               {list.map((conversation) => (
                 <li key={conversation.id}>
                   <button

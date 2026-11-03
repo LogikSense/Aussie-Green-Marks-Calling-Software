@@ -76,7 +76,7 @@ export default function DashboardPage() {
             value={periodDays}
             onChange={(event) => setPeriodDays(Number(event.target.value))}
             aria-label="Reporting period"
-            className="w-auto"
+            className="w-full sm:w-auto"
           >
             {PERIODS.map((item) => (
               <option key={item.days} value={item.days}>

@@ -527,8 +527,8 @@ function SecretField({ label, masked, value, onChange, disabled }) {
   if (!editing && hasStored && value === undefined) {
     return (
       <Field label={label} hint="Stored and encrypted. It cannot be shown again.">
-        <div className="flex items-center gap-2">
-          <Input value={masked} readOnly disabled className="font-mono" />
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Input value={masked} readOnly disabled className="min-w-0 flex-1 font-mono" />
           {!disabled && (
             <>
               <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
@@ -549,13 +549,14 @@ function SecretField({ label, masked, value, onChange, disabled }) {
       label={label}
       hint={hasStored ? 'Replaces the stored value when you save.' : 'Stored encrypted.'}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Input
           type="password"
           autoComplete="off"
           disabled={disabled}
           value={value ?? ''}
           placeholder="Paste the key"
+          className="min-w-0 flex-1"
           onChange={(event) => onChange(event.target.value)}
         />
         {hasStored && (
