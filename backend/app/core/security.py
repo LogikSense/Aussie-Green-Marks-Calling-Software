@@ -141,7 +141,13 @@ def _fernet() -> MultiFernet:
     keys = settings.credential_encryption_keys
     if not keys:  # pragma: no cover - configuration validator forbids this
         raise RuntimeError("CREDENTIAL_ENCRYPTION_KEYS is not configured")
-    return MultiFernet([Fernet(key.encode("utf-8")) for key in keys])
+    try:
+        return MultiFernet([Fernet(key.strip().encode("utf-8")) for key in keys])
+    except ValueError as exc:
+        raise ValueError(
+            "CREDENTIAL_ENCRYPTION_KEYS is not a valid encryption key, so provider "
+            "keys cannot be saved. Generate a Fernet key and set it on the server."
+        ) from exc
 
 
 def encrypt_secret(plaintext: Optional[str]) -> str:

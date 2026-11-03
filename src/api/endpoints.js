@@ -125,7 +125,8 @@ export const settings = {
   /** What each voice engine can do, so controls disable with a reason. */
   engines: (options) => api.get('/settings/engines', options),
   update: (payload) => api.put('/settings', payload),
-  testVapi: () => api.post('/settings/test/vapi'),
+  testVapi: (apiKey) =>
+    api.post('/settings/test/vapi', apiKey ? { api_key: apiKey } : {}),
   webhookEvents: (options) => api.get('/settings/webhooks/events', options),
   webhookDeliveries: (query, options) => api.get('/settings/webhooks/deliveries', { ...options, query }),
   webhookDelivery: (id, options) => api.get(`/settings/webhooks/deliveries/${id}`, options),

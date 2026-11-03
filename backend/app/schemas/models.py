@@ -1106,6 +1106,15 @@ class TenantSettingsUpdate(Schema):
     crazytel_api_key: Optional[Annotated[str, Field(max_length=512)]] = None
 
 
+class VapiConnectionTest(Schema):
+    """Optional key to probe before it is saved.
+
+    Omitted means test the key already stored for the organisation.
+    """
+
+    api_key: Optional[Annotated[str, Field(max_length=512)]] = None
+
+
 # =============================================================== webhooks
 class WebhookEventOut(Schema):
     event: WebhookEvent

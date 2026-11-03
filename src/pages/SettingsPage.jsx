@@ -234,7 +234,12 @@ export default function SettingsPage() {
             </Field>
           </div>
 
-          {canEdit && <TestConnectionButton label="Test Vapi" action={settingsApi.testVapi} />}
+          {canEdit && (
+            <TestConnectionButton
+              label="Test Vapi"
+              action={() => settingsApi.testVapi(secrets.vapi_api_key)}
+            />
+          )}
         </div>
       </Card>
 

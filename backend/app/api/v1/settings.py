@@ -10,7 +10,7 @@ import logging
 from decimal import Decimal
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from sqlalchemy import func, select
 
@@ -33,6 +33,7 @@ from app.schemas.models import (
     EngineCapabilitiesOut,
     TenantSettingsOut,
     TenantSettingsUpdate,
+    VapiConnectionTest,
     VoiceSettings,
     WebhookDeliveryDetailOut,
     WebhookDeliveryOut,
@@ -228,7 +229,10 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         "crazytel_api_key",
     ):
         if (secret := payload.pop(field, None)) is not None:
-            setattr(row, field, encrypt_secret(secret))
+            try:
+                setattr(row, field, encrypt_secret(secret))
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
 
     for field, value in payload.items():
         if value is not None:
@@ -239,7 +243,11 @@ async def update_settings(data: TenantSettingsUpdate, scope: AdminScope) -> Tena
         # Numbers without a process of their own answer with the default.
         await carrier_service.repoint_inbound_assistants(scope.db, tenant_id=scope.tenant_id)
         scope.commit()
-    logger.info("settings_updated tenant_id=%s fields=%s", scope.tenant_id, sorted(data.model_dump(exclude_unset=True)))
+    logger.info(
+        "settings_updated tenant_id=%s fields=%s",
+        scope.tenant_id,
+        sorted(data.model_fields_set),
+    )
     return _to_out(scope, row)
 
 
@@ -318,18 +326,33 @@ async def test_webhook(scope: AdminScope) -> WebhookTestOut:
 
 
 @router.post("/test/vapi", response_model=Acknowledged)
-async def test_vapi(scope: AdminScope) -> Acknowledged:
-    """Confirm the stored Vapi credentials work."""
-    from app.providers.registry import get_voice_provider
+async def test_vapi(scope: AdminScope, request: Request) -> Acknowledged:
+    """Confirm a Vapi key works.
 
-    provider = get_voice_provider(scope.db, scope.tenant_id, Provider.VAPI)
+    A key in the body is probed and not stored, so Test can be used on the
+    value currently typed. With no key, the organisation's saved key is used.
+    An empty body stays valid so an older client can still test the saved key.
+    """
+    from app.providers.base import ProviderCredentials
+    from app.providers.registry import get_voice_provider
+    from app.providers.vapi import VapiProvider
+
+    raw = await request.body()
+    typed = ""
+    if raw:
+        typed = (VapiConnectionTest.model_validate_json(raw).api_key or "").strip()
+    if typed:
+        provider = VapiProvider(ProviderCredentials(api_key=typed, tenant_owned=True))
+    else:
+        provider = get_voice_provider(scope.db, scope.tenant_id, Provider.VAPI)
     assistants = await provider.list_assistants()
-    return Acknowledged(
-        message=(
-            f"Connected. {len(assistants)} assistant"
-            f"{'s' if len(assistants) != 1 else ''} available."
-        )
+    message = (
+        f"Connected. {len(assistants)} assistant"
+        f"{'s' if len(assistants) != 1 else ''} available."
     )
+    if typed:
+        message += " Save changes so calls use this key."
+    return Acknowledged(message=message)
 
 
 @router.post("/test/chatwoot", response_model=Acknowledged)
