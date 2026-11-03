@@ -511,7 +511,7 @@ class CallProcessIn(Schema):
 
     name: Annotated[str, Field(min_length=1, max_length=120)]
     purpose: Optional[Annotated[str, Field(max_length=2000)]] = None
-    script: Annotated[str, Field(min_length=20, max_length=20000)]
+    script: Annotated[str, Field(min_length=20, max_length=40000)]
     first_message: Optional[Annotated[str, Field(max_length=1000)]] = None
     voice_settings: Optional[VoiceSettings] = None
     handoff_settings: Optional[HandoffSettings] = None
