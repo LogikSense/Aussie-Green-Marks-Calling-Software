@@ -170,9 +170,9 @@ async def place_call(
 ) -> Call:
     """Authorise credit, dial, and record the result.
 
-    Raises :class:`PaymentRequiredError` before dialling when credit is short,
-    and :class:`ProviderError` when the provider refuses. In both cases the
-    call row is left in a terminal state that explains itself.
+    Raises :class:`ProviderError` when the provider refuses. The call row is
+    then left in a terminal state that explains itself. A short balance does
+    not stop the dial.
     """
     billing.authorise_call(db, call=call, user_id=billing_user_id)
     db.commit()

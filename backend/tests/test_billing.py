@@ -93,16 +93,15 @@ def test_authorisation_holds_credit_before_the_provider_is_contacted(db, wallet_
     assert transaction.reference == f"call:{call.id}"
 
 
-def test_authorisation_is_refused_without_credit(db, wallet_setup):
+def test_a_short_balance_does_not_block_authorisation(db, wallet_setup):
     tenant, user, wallet = wallet_setup
     wallet.balance = Decimal("0.10")
     db.flush()
     call = _call(db, tenant, user)
 
-    with pytest.raises(PaymentRequiredError) as excinfo:
-        billing.authorise_call(db, call=call, user_id=user.id)
-
-    assert "Top up" in excinfo.value.message
+    assert billing.authorise_call(db, call=call, user_id=user.id) is None
+    db.refresh(wallet)
+    assert wallet.balance == Decimal("0.1000")
     assert db.query(Transaction).count() == 0
 
 

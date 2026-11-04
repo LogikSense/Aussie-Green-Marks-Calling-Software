@@ -169,11 +169,13 @@ def _apply_delta(db: Session, wallet_id: int, delta: Decimal) -> Decimal:
 
 
 # ------------------------------------------------------------------ lifecycle
-def authorise_call(db: Session, *, call: Call, user_id: int) -> Transaction:
-    """Hold credit for a call about to be placed.
+def authorise_call(db: Session, *, call: Call, user_id: int) -> Optional[Transaction]:
+    """Hold credit for a call about to be placed, when the wallet can cover it.
 
-    Raises :class:`PaymentRequiredError` before the provider is contacted, so a
-    tenant without credit never incurs a carrier charge.
+    A short balance does not stop the call. There is no way to add credit, so
+    refusing here would make every new organisation unable to dial. The hold
+    is skipped and the call is placed; settlement does nothing when no hold
+    exists. The ledger still cannot go negative.
     """
     wallet = get_or_create_wallet(db, tenant_id=call.tenant_id, user_id=user_id)
     reference = call_reference(call.id)
@@ -187,7 +189,13 @@ def authorise_call(db: Session, *, call: Call, user_id: int) -> Transaction:
         return existing
 
     amount = estimate_call_cost()
-    balance_after = _apply_delta(db, wallet.id, -amount)
+    if amount <= 0:
+        return None
+    try:
+        balance_after = _apply_delta(db, wallet.id, -amount)
+    except PaymentRequiredError:
+        logger.info("call_authorisation_skipped call_id=%s reason=no_credit", call.id)
+        return None
 
     transaction = Transaction(
         tenant_id=call.tenant_id,

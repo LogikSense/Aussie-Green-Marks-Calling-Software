@@ -243,21 +243,18 @@ async def test_an_unanswered_call_costs_nothing(db, campaign_world, stub):
 
 
 @pytest.mark.asyncio
-async def test_dialling_stops_when_credit_runs_out(db, campaign_world, stub):
+async def test_a_short_balance_does_not_stop_dialling(db, campaign_world, stub):
     campaign_world["wallet"].balance = Decimal("1.0000")  # enough for two holds
     db.flush()
 
     result = await dialer.run_once(db, worker_id="w1", batch_size=10)
 
-    assert result.dialled == 2
-    assert len(stub.placed) == 2
-    unfunded = [
-        lead
+    assert result.dialled == 5
+    assert len(stub.placed) == 5
+    assert not any(
+        lead.status_reason == dialer.SkipReason.NO_CREDIT
         for lead in db.query(CampaignLead).all()
-        if lead.status_reason == dialer.SkipReason.NO_CREDIT
-    ]
-    assert unfunded, "the remaining leads explain why they were not dialled"
-    assert all(lead.next_attempt_at is not None for lead in unfunded)
+    )
 
 
 # ============================================================== lead lifecycle
