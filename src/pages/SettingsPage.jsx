@@ -968,7 +968,7 @@ export function SuppressionsPage() {
           <Field label="Phone number" className="flex-1 min-w-[220px]">
             <Input
               value={phone}
-              placeholder="+61 406 511 984"
+              placeholder="+61 491 570 156"
               onChange={(event) => setPhone(event.target.value)}
             />
           </Field>

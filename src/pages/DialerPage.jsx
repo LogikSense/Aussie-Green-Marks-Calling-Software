@@ -169,7 +169,7 @@ function ContactPicker({ selected, onPick, onClear }) {
           <Input
             value={term}
             onChange={(event) => setTerm(event.target.value)}
-            placeholder="Priya, or 0406…"
+            placeholder="Priya, or 0491…"
             className="pl-9"
             aria-label="Search contacts"
           />
@@ -205,11 +205,11 @@ function ContactPicker({ selected, onPick, onClear }) {
 function Keypad({ value, onChange }) {
   return (
     <div className="space-y-4">
-      <Field label="Number to call" hint="International format is safest: +61 406 511 984">
+      <Field label="Number to call" hint="International format is safest: +61 491 570 156">
         <Input
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder="+61 406 511 984"
+          placeholder="+61 491 570 156"
           className="text-center text-lg tabular-nums"
           aria-label="Number to call"
         />

@@ -556,7 +556,7 @@ function ImportDialog({ open, onClose, onImported }) {
 
           <Field
             label="Country for local-format numbers"
-            hint="Numbers written as 0406 511 984 need a country. Numbers already in +61… format ignore this."
+            hint="Numbers written as 0491 570 156 need a country. Numbers already in +61… format ignore this."
           >
             <Select value={country} onChange={(event) => setCountry(event.target.value)}>
               {COUNTRY_OPTIONS.map((option) => (
@@ -713,7 +713,7 @@ function CreateContactDialog({ open, onClose, onCreated }) {
               />
             </Field>
           </div>
-          <Field label="Phone" required hint="International format is safest: +61 406 511 984">
+          <Field label="Phone" required hint="International format is safest: +61 491 570 156">
             <Input
               required
               value={form.phone}

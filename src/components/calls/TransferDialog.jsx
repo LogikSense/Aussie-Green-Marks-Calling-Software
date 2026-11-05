@@ -220,7 +220,7 @@ export default function TransferDialog({ open, onClose, callId, campaignId, onTr
             ) : (
               <Field
                 label={kind === 'sip' ? 'SIP address' : 'Phone number'}
-                hint={kind === 'sip' ? 'sip:2001@pbx.example.com' : 'International format: +61 406 511 984'}
+                hint={kind === 'sip' ? 'sip:2001@pbx.example.com' : 'International format: +61 491 570 156'}
               >
                 <Input
                   value={target}
