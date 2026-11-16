@@ -240,6 +240,14 @@ async function send(method, path, { body, query, signal, isRetry = false, formDa
   return contentType.includes('application/json') ? response.json() : response.text();
 }
 
+/** An API path for an element that does not use the API client, such as audio. */
+export function resolveApiUrl(url) {
+  if (!url) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+  if (url.startsWith('/')) return `${API_BASE}${url}`;
+  return url;
+}
+
 export const api = {
   get: (path, options) => send('GET', path, options),
   post: (path, body, options) => send('POST', path, { ...options, body }),

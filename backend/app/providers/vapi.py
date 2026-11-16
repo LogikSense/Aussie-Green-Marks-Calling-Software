@@ -8,7 +8,9 @@ failure here is reported as the tenant's configuration problem, not ours.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
@@ -34,6 +36,11 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.vapi.ai"
 PROVIDER_LABEL = "Vapi"
+#: Combined mono first: that is the single track a person listens to. Stereo
+#: is the fallback when the provider only kept the two-channel file.
+_RECORDING_LEAVES = ("mono-recording", "stereo-recording")
+_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_RANGE = re.compile(r"bytes=\d*-\d*")
 
 #: Vapi call states mapped onto the platform's vocabulary.
 _STATUS = {
@@ -181,6 +188,51 @@ class VapiProvider:
     async def fetch_call(self, provider_call_id: str) -> CallSnapshot:
         payload = await self._request("GET", f"/call/{provider_call_id}")
         return self._snapshot(payload)
+
+    async def open_recording(
+        self, provider_call_id: str, *, range_header: Optional[str] = None
+    ) -> tuple[httpx.AsyncClient, httpx.Response]:
+        """Open the call's audio.
+
+        Vapi keeps recordings in a private bucket. The stored URL is not
+        playable, and the signed download it redirects to expires in minutes.
+        This asks the API for a fresh redirect and returns the audio response.
+        The caller closes both the client and the response.
+
+        The API key is sent only to the Vapi host. It is not forwarded to the
+        storage host the redirect names.
+        """
+        if not _CALL_ID.fullmatch(provider_call_id or ""):
+            raise ProviderError(
+                "The voice provider has no recording for that call.",
+                provider=PROVIDER_LABEL,
+            )
+        bounded = range_header if range_header and _RANGE.fullmatch(range_header) else None
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0))
+        try:
+            for leaf in _RECORDING_LEAVES:
+                upstream = await _open_artifact(
+                    client, f"{BASE_URL}/call/{provider_call_id}/{leaf}", self._api_key, bounded
+                )
+                if upstream.status_code >= 400:
+                    await upstream.aclose()
+                    continue
+                return client, upstream
+        except ProviderError:
+            await client.aclose()
+            raise
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            raise ProviderError(
+                "Could not reach the voice provider. Try again shortly.",
+                provider=PROVIDER_LABEL,
+                upstream=str(exc),
+            ) from exc
+        await client.aclose()
+        raise ProviderError(
+            "The voice provider has no recording for that call.",
+            provider=PROVIDER_LABEL,
+        )
 
     async def cancel_call(self, provider_call_id: str) -> bool:
         try:
@@ -503,7 +555,14 @@ class VapiProvider:
             return None
 
         merged: dict[str, Any] = dict(call)
-        for key in ("endedReason", "status", "transcript", "summary", "recordingUrl"):
+        for key in (
+            "endedReason",
+            "status",
+            "transcript",
+            "summary",
+            "recordingUrl",
+            "stereoRecordingUrl",
+        ):
             if message.get(key) and not merged.get(key):
                 merged[key] = message[key]
         if isinstance(message.get("artifact"), dict):
@@ -526,10 +585,6 @@ class VapiProvider:
     def _snapshot(self, payload: Mapping[str, Any]) -> CallSnapshot:
         artifact = payload.get("artifact") if isinstance(payload.get("artifact"), dict) else {}
         analysis = payload.get("analysis") if isinstance(payload.get("analysis"), dict) else {}
-        recording = (
-            artifact.get("recording") if isinstance(artifact.get("recording"), dict) else {}
-        )
-
         started = _timestamp(payload.get("startedAt"))
         ended = _timestamp(payload.get("endedAt"))
         duration = payload.get("durationSeconds")
@@ -554,10 +609,7 @@ class VapiProvider:
             answered_at=started,
             ended_at=ended,
             duration_seconds=int(duration) if duration is not None else None,
-            recording_url=_text(payload.get("recordingUrl"))
-            or _text(artifact.get("recordingUrl"))
-            or _text(artifact.get("stereoRecordingUrl"))
-            or _text(recording.get("url")),
+            recording_url=recording_url_from_call(payload),
             transcript=transcript,
             summary=_text(analysis.get("summary")) or _text(payload.get("summary")),
             sentiment_score=_sentiment_score(analysis),
@@ -583,6 +635,84 @@ def _text(value: Any) -> Optional[str]:
         stripped = value.strip()
         return stripped or None
     return None
+
+
+def recording_url_from_call(payload: Mapping[str, Any]) -> Optional[str]:
+    """The provider's recording reference. A browser cannot play it.
+
+    Current reports put the file under ``artifact.recording``. The older flat
+    URL fields are still read so a report in the previous shape is kept.
+    """
+    if not isinstance(payload, Mapping):
+        return None
+    artifact = payload.get("artifact") if isinstance(payload.get("artifact"), dict) else {}
+    recording = artifact.get("recording") if isinstance(artifact.get("recording"), dict) else {}
+    mono = recording.get("mono") if isinstance(recording.get("mono"), dict) else {}
+    return (
+        _text(mono.get("combinedUrl"))
+        or _text(recording.get("stereoUrl"))
+        or _text(mono.get("assistantUrl"))
+        or _text(mono.get("customerUrl"))
+        or _text(payload.get("recordingUrl"))
+        or _text(artifact.get("recordingUrl"))
+        or _text(payload.get("stereoRecordingUrl"))
+        or _text(artifact.get("stereoRecordingUrl"))
+        or _text(recording.get("url"))
+    )
+
+
+async def _open_artifact(
+    client: httpx.AsyncClient, url: str, api_key: str, range_header: Optional[str]
+) -> httpx.Response:
+    """GET one artifact. Follows a redirect without taking the API key along."""
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "*/*"}
+    if range_header:
+        headers["Range"] = range_header
+    current = url
+    for _ in range(3):
+        upstream = await client.send(
+            client.build_request("GET", current, headers=headers), stream=True
+        )
+        if upstream.status_code not in {301, 302, 303, 307, 308}:
+            return upstream
+        location = upstream.headers.get("location")
+        await upstream.aclose()
+        target = _redirect_target(current, location)
+        if target is None:
+            raise ProviderError(
+                "The voice provider returned a recording link that cannot be used.",
+                provider=PROVIDER_LABEL,
+            )
+        current = target
+        if httpx.URL(current).host != httpx.URL(BASE_URL).host:
+            headers.pop("Authorization", None)
+    raise ProviderError(
+        "The voice provider returned a recording link that cannot be used.",
+        provider=PROVIDER_LABEL,
+    )
+
+
+def _redirect_target(current: str, location: Optional[str]) -> Optional[str]:
+    if not location:
+        return None
+    try:
+        target = httpx.URL(current).join(location)
+    except httpx.InvalidURL:
+        return None
+    if target.scheme != "https" or not target.host or not _host_is_public(target.host):
+        return None
+    return str(target)
+
+
+def _host_is_public(host: str) -> bool:
+    name = host.strip().rstrip(".").lower()
+    if not name or name == "localhost" or name.endswith(".local") or name.endswith(".internal"):
+        return False
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return True
+    return bool(address.is_global)
 
 
 def _number(value: Any) -> Optional[float]:

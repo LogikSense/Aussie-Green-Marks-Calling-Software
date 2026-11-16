@@ -488,3 +488,124 @@ def test_an_import_keeps_the_columns_it_does_not_recognise(db, tenant_factory):
     db.refresh(customer)
     assert customer.attributes["amount_owed"] == "$120"
     assert customer.attributes["invoice_number"] == "INV-204"
+
+
+# ============================================================= recordings
+def test_a_vapi_report_keeps_the_combined_recording():
+    from app.providers.base import ProviderCredentials
+    from app.providers.vapi import VapiProvider
+
+    report = {
+        "message": {
+            "type": "end-of-call-report",
+            "call": {"id": "v-rec", "status": "ended"},
+            "artifact": {
+                "recording": {
+                    "stereoUrl": "https://storage.vapi.ai/stereo.wav",
+                    "mono": {"combinedUrl": "https://storage.vapi.ai/mono.wav"},
+                }
+            },
+        }
+    }
+    snapshot = VapiProvider(ProviderCredentials(api_key="k")).parse_webhook(report)
+    assert snapshot.recording_url == "https://storage.vapi.ai/mono.wav"
+
+
+def _call_whose_recording_is_private(api, email):
+    """A finished Vapi call whose audio lives in the provider's private bucket."""
+    from app.models import User
+
+    auth = _register(api.client, email=email, organisation="Recordings Co")
+    saved = api.client.put("/api/v1/settings", headers=auth, json={"vapi_api_key": "vapi_test_key"})
+    assert saved.status_code == 200, saved.text
+    api.db.expire_all()
+    user = api.db.query(User).filter(User.email == email).one()
+    call = Call(
+        tenant_id=user.tenant_id,
+        provider=Provider.VAPI,
+        to_number="+61491570156",
+        provider_call_id="call-rec-1",
+        status=CallStatus.COMPLETED,
+        provider_payload={
+            "id": "call-rec-1",
+            "artifact": {
+                "recording": {
+                    "stereoUrl": "https://storage.vapi.ai/private/stereo.wav",
+                    "mono": {"combinedUrl": "https://storage.vapi.ai/private/mono.wav"},
+                }
+            },
+        },
+    )
+    api.db.add(call)
+    api.db.commit()
+    return auth, call
+
+
+def test_a_vapi_recording_plays_without_exposing_the_private_url(api, monkeypatch):
+    import httpx
+
+    from app.providers import vapi as vapi_module
+
+    auth, call = _call_whose_recording_is_private(api, "recordings@process.example")
+    detail = api.client.get(f"/api/v1/calls/{call.id}", headers=auth)
+    assert detail.status_code == 200, detail.text
+    link = detail.json()["recording_url"]
+    assert link.startswith(f"/api/v1/calls/{call.id}/recording?")
+    assert "storage.vapi.ai" not in link
+    assert "vapi_test_key" not in link
+
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization")))
+        if request.url.path.endswith("/mono-recording"):
+            return httpx.Response(
+                302, headers={"location": "https://storage.vapi.ai/signed.wav?token=short"}
+            )
+        if request.url.host == "storage.vapi.ai":
+            return httpx.Response(
+                200,
+                content=b"RIFFaudio",
+                headers={"content-type": "audio/wav", "content-length": "9"},
+            )
+        return httpx.Response(404)
+
+    real_client = httpx.AsyncClient
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(vapi_module.httpx, "AsyncClient", factory)
+    played = api.client.get(link)
+    assert played.status_code == 200, played.text
+    assert played.content == b"RIFFaudio"
+    assert played.headers["content-type"].startswith("audio/wav")
+    assert seen == [("api.vapi.ai", "Bearer vapi_test_key"), ("storage.vapi.ai", None)]
+
+
+def test_a_recording_redirect_onto_a_private_host_is_not_fetched(api, monkeypatch):
+    import httpx
+
+    from app.providers import vapi as vapi_module
+
+    auth, call = _call_whose_recording_is_private(api, "recordings-private@process.example")
+    link = api.client.get(f"/api/v1/calls/{call.id}", headers=auth).json()["recording_url"]
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.path.endswith("/mono-recording"):
+            return httpx.Response(302, headers={"location": "https://127.0.0.1/secret"})
+        return httpx.Response(200, content=b"nope")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        vapi_module.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    played = api.client.get(link)
+    assert played.status_code == 404
+    assert played.content != b"nope"
+    assert seen == ["api.vapi.ai"]

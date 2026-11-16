@@ -2,18 +2,19 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import replace
 from typing import Annotated, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, select
 
 from app.core.deps import Scope
-from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.errors import ConflictError, NotFoundError, ProviderError, ValidationError
 from app.core.phone import normalise_phone
 from app.core.ratelimit import DIAL_PER_TENANT, limiter
 from app.models.calling import Call, Campaign
@@ -24,7 +25,8 @@ from app.providers.base import AgentSpec
 from app.providers.outcomes import describe
 from app.core.security import sign_expiring, verify_expiring
 from app.db.session import get_db
-from app.providers.registry import configured_voice_providers, platform_credentials
+from app.providers.registry import configured_voice_providers, get_voice_provider, platform_credentials
+from app.providers.vapi import recording_url_from_call
 from app.schemas.common import Acknowledged, Page, PageParams
 from app.schemas.models import CallDetailOut, CallOut, HumanCallRequest, ManualCallRequest
 from app.services import (
@@ -44,26 +46,46 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 RECORDING_LINK_TTL_SECONDS = 3600
+_RANGE = re.compile(r"bytes=\d*-\d*")
 
 
 def _present(call: Call, schema: type[CallOut] = CallOut) -> CallOut:
-    """A call as the API returns it: outcome in words, recording reachable.
-
-    A recording held by the human-call carrier needs the platform's account
-    credentials to fetch, so the browser is given a short-lived signed link to
-    the proxy below rather than the carrier's own URL.
-    """
+    """A call as the API returns it: outcome in words, recording reachable."""
     out = schema.model_validate(call)
     out.outcome_label = (
         describe(call.provider_ended_reason, duration_seconds=call.duration_seconds)
         if call.status.is_terminal
         else None
     )
-    if isinstance(out, CallDetailOut) and call.recording_url and call.provider is human_calls.CARRIER:
+    if isinstance(out, CallDetailOut):
+        out.recording_url = _browser_recording_url(call)
+    return out
+
+
+def _stored_recording(call: Call) -> Optional[str]:
+    """A recording the provider kept, whether or not a browser can fetch it."""
+    if call.recording_url:
+        return call.recording_url
+    if call.provider is Provider.VAPI and isinstance(call.provider_payload, dict):
+        return recording_url_from_call(call.provider_payload)
+    return None
+
+
+def _browser_recording_url(call: Call) -> Optional[str]:
+    """The URL the player uses.
+
+    Vapi and the human-call carrier both hold the file behind account
+    credentials. The browser is given a short-lived signed link to this API,
+    which fetches the audio. A provider URL the browser can already play is
+    returned as stored.
+    """
+    if not _stored_recording(call):
+        return None
+    if call.provider is human_calls.CARRIER or call.provider is Provider.VAPI:
         expires_at = int(time.time()) + RECORDING_LINK_TTL_SECONDS
         signature = sign_expiring(f"call-recording:{call.id}", expires_at)
-        out.recording_url = f"/api/v1/calls/{call.id}/recording?exp={expires_at}&sig={signature}"
-    return out
+        return f"/api/v1/calls/{call.id}/recording?exp={expires_at}&sig={signature}"
+    return call.recording_url
 
 
 def _to_out(call: Call) -> CallOut:
@@ -122,29 +144,71 @@ def get_call(call_id: int, scope: Scope) -> CallDetailOut:
 
 
 @router.get("/{call_id}/recording")
-async def stream_recording(call_id: int, exp: int, sig: str, db: DbSession) -> StreamingResponse:
-    """Play a recording the human-call carrier holds behind account credentials.
+async def stream_recording(
+    call_id: int, exp: int, sig: str, request: Request, db: DbSession
+) -> StreamingResponse:
+    """Play a recording the browser cannot fetch itself.
 
     Reached with the signed, expiring link from the call detail rather than a
-    bearer token, because the browser's audio element sends none. The link
-    names one call and expires; the credentials never leave the server.
+    bearer token, because the audio element sends none. The link names one
+    call and expires; provider credentials never leave the server.
     """
     if not verify_expiring(f"call-recording:{call_id}", exp, sig):
         raise NotFoundError("Recording")
     call = db.get(Call, call_id)
-    if call is None or not call.recording_url or call.provider is not human_calls.CARRIER:
+    if call is None or not _stored_recording(call):
         raise NotFoundError("Recording")
 
-    credentials = platform_credentials(human_calls.CARRIER)
-    client = httpx.AsyncClient(auth=(credentials.account_sid or "", credentials.auth_token or ""), timeout=60)
-    upstream = await client.send(
-        client.build_request("GET", f"{call.recording_url}.mp3"), stream=True
-    )
+    raw_range = request.headers.get("range")
+    range_header = raw_range if raw_range and len(raw_range) <= 64 and _RANGE.fullmatch(raw_range) else None
+    if call.provider is Provider.VAPI:
+        client, upstream = await _open_vapi_recording(db, call, range_header)
+    elif call.provider is human_calls.CARRIER:
+        client, upstream = await _open_carrier_recording(call, range_header)
+    else:
+        raise NotFoundError("Recording")
+
     if upstream.status_code >= 400:
         await upstream.aclose()
         await client.aclose()
         raise NotFoundError("Recording")
+    return _audio_response(client, upstream)
 
+
+async def _open_vapi_recording(
+    db: Session, call: Call, range_header: Optional[str]
+) -> tuple[httpx.AsyncClient, httpx.Response]:
+    if not call.provider_call_id:
+        raise NotFoundError("Recording")
+    try:
+        provider = get_voice_provider(db, call.tenant_id, Provider.VAPI)
+        return await provider.open_recording(call.provider_call_id, range_header=range_header)
+    except ProviderError:
+        logger.info("recording_unavailable call_id=%s provider=vapi", call.id)
+        raise NotFoundError("Recording") from None
+
+
+async def _open_carrier_recording(
+    call: Call, range_header: Optional[str]
+) -> tuple[httpx.AsyncClient, httpx.Response]:
+    credentials = platform_credentials(human_calls.CARRIER)
+    client = httpx.AsyncClient(
+        auth=(credentials.account_sid or "", credentials.auth_token or ""), timeout=60
+    )
+    headers = {"Range": range_header} if range_header else None
+    try:
+        upstream = await client.send(
+            client.build_request("GET", f"{call.recording_url}.mp3", headers=headers),
+            stream=True,
+        )
+    except httpx.HTTPError:
+        await client.aclose()
+        logger.info("recording_unavailable call_id=%s provider=carrier", call.id)
+        raise NotFoundError("Recording") from None
+    return client, upstream
+
+
+def _audio_response(client: httpx.AsyncClient, upstream: httpx.Response) -> StreamingResponse:
     async def body():
         try:
             async for chunk in upstream.aiter_bytes():
@@ -153,10 +217,16 @@ async def stream_recording(call_id: int, exp: int, sig: str, db: DbSession) -> S
             await upstream.aclose()
             await client.aclose()
 
+    media_type = (upstream.headers.get("content-type") or "audio/wav").split(";", 1)[0].strip()
+    if not media_type.startswith("audio/"):
+        media_type = "audio/wav"
+    headers = {"Cache-Control": "private, max-age=0"}
+    for name in ("accept-ranges", "content-range", "content-length"):
+        value = upstream.headers.get(name)
+        if value:
+            headers[name] = value
     return StreamingResponse(
-        body(),
-        media_type=upstream.headers.get("content-type", "audio/mpeg"),
-        headers={"Cache-Control": "private, max-age=0"},
+        body(), status_code=upstream.status_code, media_type=media_type, headers=headers
     )
 
 
@@ -174,8 +244,6 @@ async def sync_call(call_id: int, scope: Scope) -> CallDetailOut:
 
 @router.post("/{call_id}/cancel", response_model=Acknowledged)
 async def cancel_call(call_id: int, scope: Scope) -> Acknowledged:
-    from app.providers.registry import get_voice_provider
-
     call = scope.get(Call, call_id, label="Call")
     if call.status.is_terminal:
         raise ConflictError("That call has already ended.")

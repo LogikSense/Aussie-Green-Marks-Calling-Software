@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Ban, Download, PhoneCall, RefreshCw, Search } from 'lucide-react';
+import { resolveApiUrl } from '../api/client';
 import { calls as callsApi, processes as processesApi } from '../api/endpoints';
 import { useDebounced, useMutation, usePagination, useQuery } from '../hooks/useApi';
 import {
@@ -375,12 +376,17 @@ export function CallDetailPage() {
             <Card>
               <CardHeader title="Recording" />
               <div className="space-y-3 p-6">
-                <audio controls src={call.recording_url} className="w-full">
+                <audio
+                  controls
+                  preload="none"
+                  src={resolveApiUrl(call.recording_url)}
+                  className="w-full"
+                >
                   Your browser cannot play this recording.
                 </audio>
                 <Button
                   as="a"
-                  href={call.recording_url}
+                  href={resolveApiUrl(call.recording_url)}
                   target="_blank"
                   rel="noreferrer"
                   variant="outline"
