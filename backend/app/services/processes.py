@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping, Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError, ProviderError, ValidationError
 from app.models.calling import CallProcess, Campaign
 from app.models.crm import Customer
@@ -40,7 +41,10 @@ BUILT_IN_VARIABLES: tuple[tuple[str, str], ...] = (
     ("last_name", "The contact's last name."),
     ("full_name", "The contact's full name."),
     ("phone", "The number being called."),
+    ("phone_last_digits", "The last digits of the number being called."),
     ("email", "The contact's email address."),
+    ("address", "The contact's address."),
+    ("timezone", "The contact's time zone."),
     ("campaign_name", "The campaign the call belongs to, when it has one."),
 )
 
@@ -170,13 +174,47 @@ def call_variables(customer: Optional[Customer], *, campaign: Optional[Campaign]
                 "full_name": customer.full_name or "",
                 "phone": customer.phone_e164 or "",
                 "email": customer.email or "",
+                "address": customer.address or "",
+                "timezone": customer.timezone or "",
                 "contact_first_name": customer.first_name or "",
                 "contact_last_name": customer.last_name or "",
             }
         )
     if campaign is not None:
         values["campaign_name"] = campaign.name
-    return {key: value for key, value in values.items() if value != ""}
+    return _with_phone_details({key: value for key, value in values.items() if value != ""})
+
+
+def variables_for_number(
+    customer: Optional[Customer], number: Optional[str], *, campaign: Optional[Campaign] = None
+) -> dict[str, str]:
+    """The contact's details, with the number actually being dialled.
+
+    A call placed by typing a number has no saved contact, so the dialled
+    number is still what ``{{phone}}`` must be.
+    """
+    values = call_variables(customer, campaign=campaign)
+    if number and not values.get("phone"):
+        values["phone"] = number
+        values = _with_phone_details(values)
+    return values
+
+
+def _with_phone_details(values: dict[str, str]) -> dict[str, str]:
+    phone = values.get("phone") or ""
+    last = _last_digits(phone, settings.phone_last_digit_count)
+    if last:
+        values["phone_last_digits"] = last
+    else:
+        values.pop("phone_last_digits", None)
+    return values
+
+
+def _last_digits(number: str, count: int) -> str:
+    if count < 1:
+        return ""
+    digits = "".join(character for character in number if character.isdigit())
+    return digits[-count:] if len(digits) >= count else ""
 
 
 def available_variables(db: Session, tenant_id: int) -> list[ProcessVariableOut]:

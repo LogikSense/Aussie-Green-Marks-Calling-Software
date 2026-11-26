@@ -91,6 +91,8 @@ def _to_out(scope: Scope, row: TenantSettings) -> TenantSettingsOut:
         voice_catalogue_available=bool(
             voice_service.credentials(scope.db, scope.tenant_id).api_key
         ),
+        capture_field_limit=app_settings.capture_field_limit,
+        capture_guidance_limit=app_settings.capture_guidance_limit,
         crm_api_key_masked=mask_secret(decrypt_secret(row.crm_api_key)),
         chatwoot_access_token_masked=mask_secret(decrypt_secret(row.chatwoot_access_token)),
         chatwoot_webhook_secret_set=bool(decrypt_secret(row.chatwoot_webhook_secret)),

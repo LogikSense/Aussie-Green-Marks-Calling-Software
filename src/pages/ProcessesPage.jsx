@@ -389,6 +389,8 @@ function ProcessDialog({ initial, canEdit, onClose, onSaved }) {
         <CaptureFieldsEditor
           value={form.capture_fields}
           disabled={!canEdit}
+          fieldLimit={settings.data?.capture_field_limit}
+          guidanceLimit={settings.data?.capture_guidance_limit}
           onChange={(capture_fields) => set({ capture_fields })}
         />
 
@@ -428,7 +430,7 @@ function ProcessDialog({ initial, canEdit, onClose, onSaved }) {
 // ======================================================== answers to capture
 const NEW_FIELD = { key: '', label: '', type: 'yes_no', options: [], description: '', isNew: true };
 
-function CaptureFieldsEditor({ value, onChange, disabled }) {
+function CaptureFieldsEditor({ value, onChange, disabled, fieldLimit, guidanceLimit }) {
   const update = (index, patch) =>
     onChange(
       value.map((field, position) => {
@@ -500,6 +502,7 @@ function CaptureFieldsEditor({ value, onChange, disabled }) {
               aria-label={`Answer ${index + 1} guidance`}
               value={field.description || ''}
               disabled={disabled}
+              maxLength={guidanceLimit || undefined}
               placeholder="Optional guidance for the agent: how to ask, or what counts as yes"
               onChange={(event) => update(index, { description: event.target.value })}
             />
@@ -510,7 +513,7 @@ function CaptureFieldsEditor({ value, onChange, disabled }) {
             )}
           </div>
         ))}
-        {!disabled && value.length < 20 && (
+        {!disabled && (fieldLimit == null || value.length < fieldLimit) && (
           <Button variant="outline" size="sm" onClick={() => onChange([...value, { ...NEW_FIELD }])}>
             <Plus className="h-4 w-4" aria-hidden /> Add an answer
           </Button>

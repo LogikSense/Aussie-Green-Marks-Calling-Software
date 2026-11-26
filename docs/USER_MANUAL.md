@@ -39,7 +39,22 @@ These other header names are also recognised:
 - Email: `Email Address`
 - Customer ID: `ID`, `Contact ID`, `Reference`
 
-Any other column is kept. If the sheet has `Installation date` or `Suburb`, that value is stored on the contact. A call script can use it by name, for example `{{installation_date}}` or `{{suburb}}`.
+Any other column is kept and the agent can say it. `Installation date` becomes `{{installation_date}}`. `Product installed` becomes `{{product_installed}}`. The name is the header, in lower case, with spaces turned into `_`.
+
+In the script, use the name in double braces. The agent is given the contact's real value for that call. These names are always available:
+
+| In the script | What the agent receives |
+| --- | --- |
+| `{{first_name}}` | The First name cell, exactly as imported. Put one given name in that cell. "Kiva and Lim" or a surname in First name is spoken that way. |
+| `{{last_name}}` | Last name |
+| `{{full_name}}` | First and last name |
+| `{{phone}}` | The number being called, such as +61 491 570 156 |
+| `{{phone_last_digits}}` | The last digits of that number. Use this when the script should say the last digits. Do not ask the agent to work them out from the full number. |
+| `{{email}}` | Email |
+| `{{address}}` | Address |
+| `{{timezone}}` | Time zone |
+
+On a call process, the buttons under the script insert these names, including any extra columns already imported.
 
 ### Local numbers
 
@@ -127,4 +142,10 @@ Add a number here when someone must not be called. Campaigns and single calls bo
 
 You do not need to change this for a normal batch. The default process is already the installation-verification agent. A campaign or a single call uses it when **Call process** is left on the default.
 
-A supervisor can open it to read the script, or create another process when a different kind of call is needed. The fields are the name, the opening line, the purpose, the script, and the answers the agent must collect.
+A supervisor can open it to read the script, or create another process when a different kind of call is needed. The fields are the name, the opening line, the purpose, the script, and the answers the agent must collect. A process can collect up to 60 answers. The guidance on each answer can be up to 2,000 characters.
+
+After the person answers and says something, the agent starts with the opening line. It does not talk while the phone is still ringing. If the person goes quiet, the agent asks "Are you still there?" and waits before ending. If the agent says goodbye, the call ends. A person can interrupt the agent; a short noise does not cut the agent off.
+
+To have the call passed to a person, set **Hand off to a person** on the process and describe when to use it, for example when the customer asks to speak to someone. "Stop calling me" is handled by adding the number under **Do-not-call list**, or by a rule that does that when a call ends. There is no separate switch that books a callback from a phrase.
+
+The pause before each reply is the time the agent takes to decide what to say. It is usually a couple of seconds. Voice, language and pace are the **Voice** setting on the process, when a voice has been connected.

@@ -117,6 +117,31 @@ class Settings(BaseSettings):
     #: writes what the agent says, not which model reads it.
     vapi_assistant_model_provider: str = "openai"
     vapi_assistant_model: str = "gpt-4o"
+    #: How long a call may run, and how long true silence may last before the
+    #: call is ended. The check-in is spoken first, and may repeat.
+    vapi_max_duration_seconds: int = 1800
+    vapi_silence_timeout_seconds: int = 90
+    vapi_idle_prompt_seconds: float = 12
+    vapi_idle_prompt: str = "Are you still there?"
+    vapi_idle_prompt_repeats: int = 2
+    #: Phrases the agent itself saying will hang up. Comma-separated.
+    vapi_end_call_phrases: str = "goodbye,bye"
+    #: Words the customer must say before the agent stops mid-sentence.
+    #: "stop", "no" and "wait" still interrupt immediately.
+    vapi_interruption_words: float = 2
+    #: How the agent decides the customer has finished a sentence.
+    #: livekit, vapi, or empty to leave the provider's own default.
+    vapi_endpointing: str = "livekit"
+    #: Outbound calls wait until the person speaks, so a carrier that reports
+    #: "answered" while the line is still ringing does not play the greeting
+    #: into the ring and then end.
+    vapi_outbound_waits_for_customer: bool = True
+    #: How many answers one call process may collect, and how long the guidance
+    #: for one answer may be.
+    capture_field_limit: int = 60
+    capture_guidance_limit: int = 2000
+    #: Digits of the dialled number offered to a script as phone_last_digits.
+    phone_last_digit_count: int = 4
 
     # ------------------------------------------------------------------ voice
     #: Optional platform-level ElevenLabs key, used only to *browse* the stock

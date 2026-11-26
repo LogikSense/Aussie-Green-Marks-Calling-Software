@@ -621,7 +621,7 @@ async def dial_lead(db: Session, *, lead: CampaignLead, campaign: Campaign) -> b
             # the spec by hand is how a field added to it later gets silently
             # dropped — which is exactly what happened to the campaign's chosen
             # voice: resolve_agent set it and this call threw it away.
-            agent=replace(agent, context=process_service.call_variables(customer, campaign=campaign)),
+            agent=replace(agent, context=process_service.variables_for_number(customer, customer.phone_e164, campaign=campaign)),
             billing_user_id=billing_user_id,
             from_number_id_override=provider_number_id(db, campaign, caller_id),
             caller_name=customer.full_name or None,

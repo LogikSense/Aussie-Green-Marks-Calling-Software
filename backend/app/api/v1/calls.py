@@ -395,7 +395,7 @@ async def manual_dial(data: ManualCallRequest, scope: Scope) -> CallDetailOut:
         if contact
         else f"{data.first_name or ''} {data.last_name or ''}".strip() or None
     )
-    variables = process_service.call_variables(contact)
+    variables = process_service.variables_for_number(contact, destination)
     if not contact:
         variables.update(
             {key: value for key, value in (("first_name", data.first_name), ("last_name", data.last_name)) if value}

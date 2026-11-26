@@ -154,22 +154,32 @@ class VapiProvider:
         }
         if request.caller_name:
             body["customer"]["name"] = request.caller_name
+        overrides: dict[str, Any] = dict(_call_behavior())
         # Contact data travels as assistant variables, so a contact whose name
         # reads like an instruction cannot steer the agent.
         if request.agent.context:
-            body["assistantOverrides"] = {
-                "variableValues": dict(request.agent.context)
-            }
+            overrides["variableValues"] = dict(request.agent.context)
         if request.agent.first_message:
-            body.setdefault("assistantOverrides", {})["firstMessage"] = (
-                request.agent.first_message
-            )
+            overrides["firstMessage"] = request.agent.first_message
+        if settings.vapi_outbound_waits_for_customer and request.agent.prompt:
+            overrides["firstMessageMode"] = "assistant-waits-for-user"
+            prompt = request.agent.prompt
+            if request.agent.first_message:
+                prompt = (
+                    f"{prompt}\n\nWhen the customer first speaks, begin with this "
+                    f"opening line, word for word: {request.agent.first_message}"
+                )
+            overrides["model"] = {
+                "provider": settings.vapi_assistant_model_provider,
+                "model": settings.vapi_assistant_model,
+                "messages": [{"role": "system", "content": prompt}],
+            }
         if request.max_duration_seconds:
-            body.setdefault("assistantOverrides", {})["maxDurationSeconds"] = (
-                request.max_duration_seconds
-            )
+            overrides["maxDurationSeconds"] = request.max_duration_seconds
         if (voice := _voice_override(request.agent.voice)) is not None:
-            body.setdefault("assistantOverrides", {})["voice"] = voice
+            overrides["voice"] = voice
+        if overrides:
+            body["assistantOverrides"] = overrides
 
         payload = await self._request("POST", "/call", json=body)
         call_id = (payload or {}).get("id")
@@ -845,6 +855,7 @@ def assistant_payload(
         "artifactPlan": {"structuredOutputIds": structured_output_ids},
         "serverMessages": ["end-of-call-report", "status-update", "transfer-update"],
         "metadata": dict(metadata),
+        **_call_behavior(),
     }
     if first_message:
         body["firstMessage"] = first_message
@@ -869,6 +880,36 @@ def _structured_answers(artifact: Mapping[str, Any]) -> Optional[dict[str, Any]]
         if isinstance(result, Mapping):
             merged.update(result)
     return merged or None
+
+
+def _call_behavior() -> dict[str, Any]:
+    """How a call waits, checks in, and ends. Read from deployment settings."""
+    body: dict[str, Any] = {}
+    if settings.vapi_silence_timeout_seconds > 0:
+        body["silenceTimeoutSeconds"] = settings.vapi_silence_timeout_seconds
+    if settings.vapi_max_duration_seconds > 0:
+        body["maxDurationSeconds"] = settings.vapi_max_duration_seconds
+    phrases = [part.strip() for part in settings.vapi_end_call_phrases.split(",") if part.strip()]
+    if phrases:
+        body["endCallPhrases"] = phrases
+    if settings.vapi_idle_prompt.strip() and settings.vapi_idle_prompt_seconds >= 2:
+        body["hooks"] = [
+            {
+                "on": "customer.speech.timeout",
+                "options": {
+                    "timeoutSeconds": settings.vapi_idle_prompt_seconds,
+                    "triggerMaxCount": settings.vapi_idle_prompt_repeats,
+                    "triggerResetMode": "onUserSpeech",
+                },
+                "do": [{"type": "say", "exact": settings.vapi_idle_prompt.strip()}],
+            }
+        ]
+    if settings.vapi_interruption_words > 0:
+        body["stopSpeakingPlan"] = {"numWords": settings.vapi_interruption_words}
+    endpointing = settings.vapi_endpointing.strip().lower()
+    if endpointing in {"livekit", "vapi"}:
+        body["startSpeakingPlan"] = {"smartEndpointingPlan": {"provider": endpointing}}
+    return body
 
 
 def _voice_override(voice: Optional[VoiceSpec]) -> Optional[dict[str, Any]]:

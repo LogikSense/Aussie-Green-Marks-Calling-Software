@@ -191,6 +191,9 @@ def test_saving_builds_the_complete_vapi_assistant(api, vapi):
     assert assistant["model"]["provider"] == settings.vapi_assistant_model_provider
     assert assistant["firstMessage"].startswith("Hi {{first_name}}")
     assert assistant["firstMessageMode"] == "assistant-speaks-first"
+    assert assistant["silenceTimeoutSeconds"] == settings.vapi_silence_timeout_seconds
+    assert assistant["endCallPhrases"] == ["goodbye", "bye"]
+    assert assistant["hooks"][0]["do"][0]["exact"] == "Are you still there?"
     assert assistant["model"]["toolIds"] == ["tool-1"]
     assert assistant["artifactPlan"]["structuredOutputIds"] == ["so-1"]
     assert assistant["server"]["url"] == "https://api.example.com/api/v1/webhooks/vapi/report"
@@ -306,6 +309,15 @@ def test_the_contact_reaches_the_script_including_imported_columns(db, tenant_fa
     assert variables["first_name"] == "Priya"
     assert variables["invoice_number"] == "INV-204", "an imported column, under its placeholder name"
     assert variables["phone"] == "+61406511984", "a built-in is never replaced by a column of the same name"
+    assert variables["phone_last_digits"] == "1984"
+    world.customer.address = "12 King St"
+    world.customer.timezone = "Australia/Melbourne"
+    with_address = processes.call_variables(world.customer, campaign=campaign)
+    assert with_address["address"] == "12 King St"
+    assert with_address["timezone"] == "Australia/Melbourne"
+    typed = processes.variables_for_number(None, "+61491570156")
+    assert typed["phone"] == "+61491570156"
+    assert typed["phone_last_digits"] == "0156"
     assert variables["campaign_name"] == "March reminders"
     assert variables["contact_first_name"] == "Priya", "scripts written before processes still work"
 

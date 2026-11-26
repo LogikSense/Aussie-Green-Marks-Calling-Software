@@ -23,6 +23,8 @@ from typing import Annotated, Any, Optional
 
 from pydantic import Field, field_validator, model_validator
 
+from app.core.config import settings
+
 from app.models.enums import (
     Attestation,
     AutomationAction,
@@ -483,7 +485,7 @@ class CaptureField(Schema):
     #: The allowed answers, for a choice.
     options: list[Annotated[str, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=20)
     #: Read by the agent: what this answer means and how to get it.
-    description: Optional[Annotated[str, Field(max_length=300)]] = None
+    description: Optional[Annotated[str, Field(max_length=settings.capture_guidance_limit)]] = None
 
     @field_validator("key")
     @classmethod
@@ -515,7 +517,9 @@ class CallProcessIn(Schema):
     first_message: Optional[Annotated[str, Field(max_length=1000)]] = None
     voice_settings: Optional[VoiceSettings] = None
     handoff_settings: Optional[HandoffSettings] = None
-    capture_fields: list[CaptureField] = Field(default_factory=list, max_length=20)
+    capture_fields: list[CaptureField] = Field(
+        default_factory=list, max_length=settings.capture_field_limit
+    )
 
     @field_validator("capture_fields")
     @classmethod
@@ -1060,6 +1064,10 @@ class TenantSettingsOut(Schema):
     #: True when a voice catalogue can be listed at all — with this
     #: organisation's own key or the platform's.
     voice_catalogue_available: bool = False
+    #: How many answers a call process may collect, and how long one answer's
+    #: guidance may be. The editor reads these rather than keeping its own copy.
+    capture_field_limit: int = 60
+    capture_guidance_limit: int = 2000
     #: True once a service address and account holder are registered, which
     #: Australian numbers cannot be bought without.
     carrier_registered: bool = False
