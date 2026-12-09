@@ -13,6 +13,7 @@ way the portal is the source of truth.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
@@ -215,6 +216,44 @@ def _last_digits(number: str, count: int) -> str:
         return ""
     digits = "".join(character for character in number if character.isdigit())
     return digits[-count:] if len(digits) >= count else ""
+
+
+_PHONE_PLACEHOLDER = re.compile(r"\{\{\s*phone(?:_last_digits)?\s*\}\}")
+_PHONE_KEYS = frozenset({"phone", "phone_last_digits"})
+_PHONE_RULE = (
+    "\n\nYou are not shown the customer's phone number. "
+    "Ask them to say the digits. Do not speak any phone digits yourself, "
+    "except to repeat unchanged the digits the customer has just said. "
+    "Never invent a number or replace theirs with a different one."
+)
+
+
+def hide_phone_from_speech(
+    prompt: Optional[str],
+    first_message: Optional[str],
+    variables: Optional[Mapping[str, str]],
+) -> tuple[str, Optional[str], dict[str, str]]:
+    """Keep the dialled number off the words the agent can say.
+
+    The script may name ``{{phone}}`` so a person can see what it refers to.
+    Giving the agent the digits makes it read them out, or invent others when
+    the placeholder is empty. The number stays on the call. The agent is told
+    only to ask, and to repeat exactly what the customer said.
+    """
+    spoken = {
+        key: value
+        for key, value in (variables or {}).items()
+        if key not in _PHONE_KEYS
+    }
+    hidden_prompt = _PHONE_PLACEHOLDER.sub("the number on file", prompt or "")
+    if prompt and _PHONE_PLACEHOLDER.search(prompt):
+        hidden_prompt = hidden_prompt.rstrip() + _PHONE_RULE
+    hidden_first = (
+        _PHONE_PLACEHOLDER.sub("the number on file", first_message)
+        if first_message
+        else first_message
+    )
+    return hidden_prompt, hidden_first, spoken
 
 
 def available_variables(db: Session, tenant_id: int) -> list[ProcessVariableOut]:

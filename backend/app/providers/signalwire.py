@@ -181,7 +181,11 @@ class SignalWireProvider:
         # its provider id has been persisted.
         params["custom_variables"] = {"platform_reference": request.reference}
 
-        context = dict(request.agent.context)
+        from app.services.processes import hide_phone_from_speech
+
+        prompt, first_message, context = hide_phone_from_speech(
+            request.agent.prompt, request.agent.first_message, request.agent.context
+        )
         if request.caller_name:
             context.setdefault("contact_name", request.caller_name)
 
@@ -189,13 +193,13 @@ class SignalWireProvider:
             "command": "dial",
             "params": params,
             "swml": swml_ai_agent(
-                request.agent.prompt,
+                prompt,
                 answer_first=False,
                 post_prompt_url=request.report_callback_url,
                 context=context,
                 voice=request.agent.voice,
                 handoff=request.agent.handoff,
-                first_message=request.agent.first_message,
+                first_message=first_message,
                 capture=request.agent.capture,
             ),
         }

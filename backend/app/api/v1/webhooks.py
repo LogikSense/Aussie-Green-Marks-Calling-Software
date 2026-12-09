@@ -226,15 +226,18 @@ async def signalwire_inbound(
     variables = process_service.call_variables(call.customer)
     if caller:
         variables["caller_number"] = caller
+    prompt, first_message, variables = process_service.hide_phone_from_speech(
+        agent.prompt, agent.first_message, variables
+    )
     return _json_response(
         swml_ai_agent(
-            agent.prompt,
+            prompt,
             answer_first=True,
             post_prompt_url=call_service.callback_url("/api/v1/webhooks/signalwire/report"),
             context=variables or None,
             voice=agent.voice,
             handoff=agent.handoff,
-            first_message=agent.first_message,
+            first_message=first_message,
             capture=agent.capture,
         )
     )

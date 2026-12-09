@@ -322,6 +322,20 @@ def test_the_contact_reaches_the_script_including_imported_columns(db, tenant_fa
     assert variables["contact_first_name"] == "Priya", "scripts written before processes still work"
 
 
+def test_the_agent_is_not_shown_the_phone_number_it_must_not_say():
+    prompt, first, spoken = processes.hide_phone_from_speech(
+        'Confirm the last four digits of "{{phone}}" are {{phone_last_digits}}. Hello {{first_name}}.',
+        "Hi {{first_name}}, your number is {{phone}}.",
+        {"phone": "+61433153988", "phone_last_digits": "3988", "first_name": "Priya"},
+    )
+    assert "3988" not in prompt and "433153988" not in prompt and "+61433153988" not in prompt
+    assert "{{phone}}" not in prompt and "{{phone_last_digits}}" not in prompt
+    assert "Do not speak any phone digits yourself" in prompt
+    assert first == "Hi {{first_name}}, your number is the number on file."
+    assert spoken == {"first_name": "Priya"}
+    assert "phone" not in spoken and "phone_last_digits" not in spoken
+
+
 def test_a_vapi_campaign_will_not_start_on_a_process_not_yet_in_vapi(api):
     auth = _register(api.client)
     api.client.put("/api/v1/settings", headers=auth, json={"vapi_api_key": "vapi_test_key"})

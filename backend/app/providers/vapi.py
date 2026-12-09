@@ -155,20 +155,26 @@ class VapiProvider:
         if request.caller_name:
             body["customer"]["name"] = request.caller_name
         overrides: dict[str, Any] = dict(_call_behavior())
-        # Contact data travels as assistant variables, so a contact whose name
-        # reads like an instruction cannot steer the agent.
-        if request.agent.context:
-            overrides["variableValues"] = dict(request.agent.context)
-        if request.agent.first_message:
-            overrides["firstMessage"] = request.agent.first_message
-        if settings.vapi_outbound_waits_for_customer and request.agent.prompt:
-            overrides["firstMessageMode"] = "assistant-waits-for-user"
-            prompt = request.agent.prompt
-            if request.agent.first_message:
-                prompt = (
-                    f"{prompt}\n\nWhen the customer first speaks, begin with this "
-                    f"opening line, word for word: {request.agent.first_message}"
-                )
+        # The dialled number is not a variable the agent can read. A script
+        # that confirms "the last digits are {{phone}}" otherwise speaks the
+        # number on file, or invents one.
+        from app.services.processes import hide_phone_from_speech
+
+        prompt, first_message, spoken = hide_phone_from_speech(
+            request.agent.prompt, request.agent.first_message, request.agent.context
+        )
+        if spoken:
+            overrides["variableValues"] = spoken
+        if first_message:
+            overrides["firstMessage"] = first_message
+        if prompt:
+            if settings.vapi_outbound_waits_for_customer:
+                overrides["firstMessageMode"] = "assistant-waits-for-user"
+                if first_message:
+                    prompt = (
+                        f"{prompt}\n\nWhen the customer first speaks, begin with this "
+                        f"opening line, word for word: {first_message}"
+                    )
             overrides["model"] = {
                 "provider": settings.vapi_assistant_model_provider,
                 "model": settings.vapi_assistant_model,
